@@ -9,12 +9,14 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ### Added
 - [library] Rootless Podman hosts such as CERN lxplus work without a containers.conf or storage.conf of your own. The runner detects Podman, also when it is installed as `docker`, and adds `--security-opt label=disable` where SELinux is enabled, `--network host` where rootless Podman has no usable `/dev/net/tun`, and `--storage-opt <driver>.ignore_chown_errors=true` for a user without a subordinate UID range. Docker runs are unchanged. The chosen options are printed at the start of a run (`colliderml.simulate.docker.runtime_settings`).
 - [library] `COLLIDERML_CONTAINER_STORAGE=<dir>` puts Podman's image store in `<dir>/storage` and `<dir>/run`.
-- [library] The ttbar MadGraph process compiled in the pinned sim image is downloaded (382 MB, checked against its sha256 in `pipeline_config.yaml`, kept in the cache) and the MadGraph Init stage is skipped. With another sim image, a changed init config, or a failed download, the run compiles the process as before. `simulate(prebuilt_madgraph=False)` and `colliderml simulate --build-madgraph` compile it.
+- [library] The ttbar MadGraph process compiled in the pinned sim image is downloaded (382 MB, checked against its size and sha256 in `pipeline_config.yaml`, kept in the cache) and the MadGraph Init stage is skipped. With another sim image, a changed init config or build script, or a failed download, the run compiles the process as before. `simulate(prebuilt_madgraph=False)` and `colliderml simulate --build-madgraph` compile it.
+- [library] A run stops right after MadGraph Generation if it showered fewer events than requested.
 - [library] A warning when the cache directory is on AFS.
 
 ### Changed
-- [library] The pinned pipeline is `pipeline-v0.3.1`. Its ttbar process has the generator settings of the released samples: `p p > t t~` with up to two extra jets at NLO, FxFx merged (0.5.0: no extra jets). The merging keeps about half of the MadGraph events, so MadGraph is asked for 4 x N + 10 events for N events.
+- [library] The pinned pipeline is `pipeline-v0.3.2`. Its ttbar process has the generator settings of the released samples: `p p > t t~` with up to two extra jets at NLO, FxFx merged (0.5.0: no extra jets). The merging keeps about half of the MadGraph events, so MadGraph is asked for 4 x N + 10 events for N events.
 - [library] Geant4 and ACTS use as many threads as there are CPUs available, at most 8 and at most one per event (0.5.0: 2). `--threads` still sets the number.
+- [library] The stage progress lines read `[1/8] MadGraph Generation: done`.
 - [docs] The Local Simulation guide has a CERN lxplus section, new timings, and an updated list of limitations.
 
 ## [0.5.0] - 2026-11-27
