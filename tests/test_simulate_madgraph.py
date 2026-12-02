@@ -223,7 +223,7 @@ def test_simple_manifest_points_the_madgraph_stages_at_the_simple_configs(tmp_pa
         mg_mod.simple_manifest(manifest, tmp_path)
     (tmp_path / "c/ttbar").mkdir(parents=True)
     for name in ("madgraph_init_config_simple.yaml", "madgraph_generation_config_simple.yaml"):
-        (tmp_path / "c/ttbar" / name).write_text("version: v1_simple\n")
+        (tmp_path / "c/ttbar" / name).write_text("version: v1_simple\nmg_generate_command: |\n  generate p p > t t~ [QCD]\n")
     new = mg_mod.simple_manifest(manifest, tmp_path)
     assert [m["config_path"] for m in new] == [
         "c/ttbar/madgraph_init_config_simple.yaml",
@@ -303,3 +303,37 @@ def test_pinned_config_lists_a_ttbar_process_built_in_the_pinned_image() -> None
     assert len(process.sha256) == 64 and len(process.init_config_sha256) == 64
     assert process.init_config == INIT
     assert process.size > 0 and process.build_inputs
+
+
+def test_download_errors_carry_no_file_names_or_queries(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    missing = (tmp_path / "nowhere" / "p.tgz").as_uri() + "?token=EXAMPLE"
+    choice = _choose(tmp_path, prod, process, manifest, url=missing)
+    assert choice.process == "simple" and "EXAMPLE" not in choice.reason and "nowhere/p.tgz" in choice.reason
+    assert mg_mod.display_url("http://host:notaport/x?token=1") == "<unparsable URL>"
+    choice = _choose(tmp_path, prod, process, manifest, url="http://host:notaport/x?token=1")
+    assert choice.process == "simple" and "token" not in choice.reason
+
+
+def test_the_0_5_1_interface_accepts_per_run_configs_and_placement_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    out = tmp_path / "out"
+    (out / "configs/0").mkdir(parents=True)
+    run_manifest = []
+    for stage in manifest:
+        name = Path(stage["config_path"]).name
+        (out / "configs/0" / name).write_bytes((prod / stage["config_path"]).read_bytes())
+        run_manifest.append(dict(stage, config_path=f"/output/configs/0/{name}"))
+    args = dict(channel="ttbar", processes={"ttbar": process}, prod_root=prod, output_dir=out,
+                cache_dir=tmp_path / "cache", sim_image="sim@1", pinned_sim_image="sim@1", quiet=True)
+    new, reason = mg_mod.use_prebuilt_process(run_manifest, **args)
+    assert reason is None and [m["stage"] for m in new] == ["madgraph_generation"]
+
+    def refuse(*a, **k):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(mg_mod, "_place", refuse)
+    new, reason = mg_mod.use_prebuilt_process(run_manifest, **dict(args, output_dir=out))
+    assert new == run_manifest and "could not be put in place" in reason

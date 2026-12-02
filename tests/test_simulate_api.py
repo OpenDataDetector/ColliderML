@@ -146,9 +146,16 @@ def _install_simulate_stubs(
             cfg = {"events": -1 if stage.stage in all_events else 10, "pileup": 10, "seed": 42}
             if stage.stage == "package_parquet":
                 cfg = {"run_size": 10, "chunk_size": 10}
+            if stage.stage in ("madgraph_init", "madgraph_generation"):
+                cfg.update(campaign="docker_test", dataset="ttbar", version="v1",
+                           common={"output_base_dir": "/output"})
+                if stage.stage == "madgraph_init":
+                    cfg["mg_generate_command"] = "generate p p > t t~ [QCD]\nadd process p p > t t~ j [QCD]\n"
             (cfg_dir / stage.config).write_text(_yaml.safe_dump(cfg))
             if stage.stage in ("madgraph_init", "madgraph_generation"):
                 simple = dict(cfg, version="v1_simple")
+                if stage.stage == "madgraph_init":
+                    simple["mg_generate_command"] = "generate p p > t t~ [QCD]\n"
                 (cfg_dir / stage.config.replace(".yaml", "_simple.yaml")).write_text(_yaml.safe_dump(simple))
             manifest.append(
                 {
@@ -864,3 +871,55 @@ def test_no_warning_before_a_missing_simple_config_stops_the_run(
     with pytest.raises(FileNotFoundError):
         simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
     assert "warning" not in capsys.readouterr().err
+
+
+def test_init_and_generation_reading_different_directories_stop_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import yaml
+
+    from colliderml.simulate.madgraph import MadGraphChoice
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    captured["choice"] = MadGraphChoice("fxfx", False, "another sim image")
+    real = api_mod.generate_stage_manifest
+
+    def skewed(channel: str, **kw: Any) -> Any:
+        manifest = real(channel, **kw)
+        gen = tmp_path / "prod/configs_development/docker_test/ttbar/madgraph_generation_config.yaml"
+        gen.write_text(yaml.safe_dump(dict(yaml.safe_load(gen.read_text()), version="v1_simple")))
+        return manifest
+
+    monkeypatch.setattr(api_mod, "generate_stage_manifest", skewed)
+    with pytest.raises(ValueError, match="do not match"):
+        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
+    assert not captured["run_pipeline"]
+    assert not (tmp_path / "out" / "configs").exists()
+
+
+def test_a_simple_config_with_another_process_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import yaml
+
+    from colliderml.simulate import madgraph as mg_mod
+
+    _install_simulate_stubs(monkeypatch, tmp_path)
+    monkeypatch.setattr(api_mod, "choose_process", mg_mod.choose_process)
+    real = api_mod.generate_stage_manifest
+
+    def changed(channel: str, **kw: Any) -> Any:
+        manifest = real(channel, **kw)
+        init = tmp_path / "prod/configs_development/docker_test/ttbar/madgraph_init_config_simple.yaml"
+        cfg = yaml.safe_load(init.read_text())
+        init.write_text(yaml.safe_dump(dict(cfg, mg_generate_command="generate p p > t t~ [QCD]\nadd process p p > t t~ j [QCD]\n")))
+        return manifest
+
+    monkeypatch.setattr(api_mod, "generate_stage_manifest", changed)
+    with pytest.raises(ValueError, match="not the simple process"):
+        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True, madgraph_process="simple")
+
+
+def test_an_invalid_environment_mode_does_not_block_remote_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COLLIDERML_MADGRAPH_PROCESS", "nonsense")
+    called = {}
+    monkeypatch.setattr(api_mod, "_simulate_remote", lambda **kw: called.update(kw) or "ok")
+    assert simulate(channel="ttbar", events=4, remote=True) == "ok"

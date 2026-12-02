@@ -97,8 +97,10 @@ Runs the full pipeline for one (channel, events, pileup) configuration.
 **Errors**
 
 - `ValueError`: neither preset nor channel supplied, unknown channel,
-  unknown `madgraph_process` (it takes `"auto"`, `"compile"` or `"simple"`), or
-  `remote=True` combined with particle flow.
+  unknown `madgraph_process` (it takes `"auto"`, `"compile"` or `"simple"`),
+  `remote=True` combined with particle flow, a pipeline checkout whose
+  MadGraph init and generation configs name different process directories,
+  or a simple init config that defines another process.
 - `ContainerRuntimeError`: no container runtime available and
   `remote=False`.
 - `RuntimeError`: a pipeline stage exited non-zero.

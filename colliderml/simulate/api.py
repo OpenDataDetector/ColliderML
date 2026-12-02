@@ -38,6 +38,7 @@ from colliderml.simulate.docker import (
 from colliderml.simulate.madgraph import (
     ENV_MADGRAPH_URL,
     SIMPLE,
+    check_process_paths,
     choice_message,
     choose_process,
     count_hepmc_events,
@@ -291,7 +292,9 @@ def _git_commit(checkout: Path) -> Optional[str]:
     commit = git("rev-parse", "HEAD")
     if not commit:
         return None
-    status = git("status", "--porcelain", "--untracked-files=no")
+    status = git("status", "--porcelain")
+    if status is None:
+        return f"{commit} (status unknown)"
     return f"{commit}-dirty" if status else commit
 
 
@@ -492,7 +495,6 @@ def simulate(
         raise ValueError(f"`threads` must be at least 2, got {threads}.")
     if pandora_processes is not None and pandora_processes < 1:
         raise ValueError(f"`pandora_processes` must be at least 1, got {pandora_processes}.")
-    mg_mode = resolve_mode(madgraph_process)
 
     if remote:
         if madgraph_process is not None:
@@ -512,6 +514,7 @@ def simulate(
         )
 
     # Local container path.
+    mg_mode = resolve_mode(madgraph_process)
     out_dir = (
         Path(output_dir).expanduser().resolve()
         if output_dir is not None
@@ -581,6 +584,7 @@ def simulate(
     if choice is not None:
         if choice.process == SIMPLE:
             manifest = simple_manifest(manifest, prod)
+        check_process_paths(manifest, prod, out_dir)
         message = choice_message(choice)
         if message:
             print(message, file=sys.stderr, flush=True)

@@ -45,12 +45,31 @@ def display_url(url: str) -> str:
     """``url`` without user name, password, query and fragment, for messages and metadata."""
     try:
         parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        return urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
     except ValueError:
         return "<unparsable URL>"
-    host = parts.hostname or ""
-    if parts.port:
-        host = f"{host}:{parts.port}"
-    return urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+def _describe_failure(exc: BaseException) -> str:
+    """A download error without file names or URLs (they can carry credentials)."""
+    import urllib.error
+
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code}"
+    if isinstance(exc, urllib.error.URLError):
+        inner = exc.reason
+        if isinstance(inner, OSError):
+            return _describe_failure(inner)
+        return f"URLError: {type(inner).__name__}" if not isinstance(inner, str) else "URLError"
+    if isinstance(exc, OSError):
+        return f"{type(exc).__name__}: {exc.strerror}" if exc.strerror else type(exc).__name__
+    if isinstance(exc, ValueError):
+        # our own size and checksum messages, which use display_url
+        return str(exc)
+    return type(exc).__name__
 
 
 def file_sha256(path: Path) -> str:
@@ -348,6 +367,7 @@ def choose_process(
         return None
     if mode == "simple":
         return MadGraphChoice(SIMPLE, False, "the simple process was requested")
+    # (the label of the simple configs is checked by simple_manifest)
     process = processes.get(channel)
     if not try_prebuilt:
         reason: Optional[str] = "the download of the compiled process is turned off"
@@ -362,7 +382,7 @@ def choose_process(
             if reason is None:
                 cached = download_process(process, cache_dir, quiet=quiet)
         except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
-            reason = f"the download from {display_url(process.url)} failed ({exc})"
+            reason = f"the download from {display_url(process.url)} failed ({_describe_failure(exc)})"
         if reason is None:
             return MadGraphChoice(FXFX, True, None, cached, destination)
     if mode == "compile" or not try_prebuilt:
@@ -385,12 +405,40 @@ def _generation_reads_elsewhere(
     if generation is None:
         return None
     try:
-        source = process_destination(prod_root / generation, output_dir)
+        source = process_destination(_host_config(generation, prod_root, output_dir), output_dir)
     except (OSError, ValueError, KeyError) as exc:
         return f"the generation config does not say where it reads the process ({exc})"
     if source != destination:
         return "the generation config reads the process from another directory than the init config writes it"
     return None
+
+
+def check_process_paths(manifest: List[Dict[str, str]], prod_root: Path, output_dir: Path) -> None:
+    """Stop if the Generation stage would read the process from another directory than Init writes.
+
+    Raises:
+        ValueError: If the two stage configs name different process directories.
+    """
+    init = _stage_config(manifest, INIT_STAGE)
+    if init is None:
+        return
+    destination = process_destination(_host_config(init, prod_root, output_dir), output_dir)
+    generation = _stage_config(manifest, "madgraph_generation")
+    if generation is None:
+        return
+    source = process_destination(_host_config(generation, prod_root, output_dir), output_dir)
+    if source != destination:
+        raise ValueError(
+            f"MadGraph Init writes the process to {destination} but MadGraph Generation reads "
+            f"{source}: the init and generation configs of this checkout do not match."
+        )
+
+
+def _host_config(config_path: str, prod_root: Path, output_dir: Path) -> Path:
+    """Host path of a stage config: under ``output_dir`` for a per-run config (``/output/...``)."""
+    if config_path.startswith("/output/"):
+        return output_dir / config_path[len("/output/"):]
+    return prod_root / config_path
 
 
 def _compiled_label(
@@ -425,9 +473,27 @@ def simple_manifest(manifest: List[Dict[str, str]], prod_root: Path) -> List[Dic
                     "simple MadGraph process (pipeline-v0.3.3 or later has). Use "
                     "madgraph_process='compile' to compile the full process instead."
                 )
+            if stage["stage"] == INIT_STAGE:
+                _check_simple_definition(prod_root / simple)
             stage["config_path"] = str(simple)
         new.append(stage)
     return new
+
+
+#: The process definition of the simple init config of pipeline-v0.3.3.
+SIMPLE_GENERATE_COMMAND = "generate p p > t t~ [QCD]"
+
+
+def _check_simple_definition(path: Path) -> None:
+    """Stop if a checkout's simple init config defines another process than NLO ttbar without jets."""
+    with open(path, encoding="utf-8") as fh:
+        cfg = yaml.safe_load(fh) or {}
+    command = " ".join(str(cfg.get("mg_generate_command", "")).split())
+    if command != SIMPLE_GENERATE_COMMAND:
+        raise ValueError(
+            f"{path} defines {command!r}, not the simple process {SIMPLE_GENERATE_COMMAND!r}. "
+            "Use madgraph_process='compile' to run this checkout's own MadGraph config."
+        )
 
 
 def place_prebuilt(
@@ -503,7 +569,12 @@ def use_prebuilt_process(
     if choice is None:
         return manifest, None
     if choice.prebuilt:
-        return place_prebuilt(manifest, choice, output_dir), None
+        try:
+            return place_prebuilt(manifest, choice, output_dir), None
+        except UnsafeOutputError:
+            raise
+        except OSError as exc:
+            return manifest, f"the compiled process could not be put in place ({type(exc).__name__})"
     return manifest, choice.reason
 
 
@@ -523,6 +594,7 @@ __all__ = [
     "MadGraphChoice",
     "SIMPLE",
     "UnsafeOutputError",
+    "check_process_paths",
     "choice_message",
     "choose_process",
     "count_hepmc_events",
