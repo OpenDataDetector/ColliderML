@@ -155,7 +155,7 @@ the environment variable `COLLIDERML_MADGRAPH_PROCESS`:
 With `auto`, the run prints the warning once, before the first stage:
 
 ```
-warning: the compiled FxFx ttbar MadGraph process cannot be used: the download from https://github.com/... failed (<urlopen error [Errno 111] Connection refused>).
+warning: the compiled FxFx ttbar MadGraph process cannot be used: the download from https://github.com/... failed (ConnectionRefusedError: Connection refused).
   This run uses the simple process instead: p p > t t~ at NLO without extra jets,
   compiled in the run (about 5 minutes). Its events have fewer tracks: about 46 per
   event against 53 with the FxFx process in our tests, and 62 in the released samples.
