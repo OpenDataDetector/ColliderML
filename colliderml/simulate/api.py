@@ -16,7 +16,6 @@ coordinates, prints progress, and wraps results in a user-friendly object.
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import sys
@@ -35,7 +34,7 @@ from colliderml.simulate.docker import (
     run_pipeline,
     runtime_settings,
 )
-from colliderml.simulate.madgraph import use_prebuilt_process
+from colliderml.simulate.madgraph import count_hepmc_events, use_prebuilt_process
 from colliderml.simulate.pipeline import generate_stage_manifest, get_channel_stages
 from colliderml.simulate.presets import Preset, resolve_preset
 
@@ -161,8 +160,8 @@ def _apply_runtime_overrides(
 
     Keys: ``events`` (left alone where the config says ``-1``, "all events of
     the input file"; a config with ``events_factor`` gets
-    ``ceil(events * events_factor) + events_margin``, for a generator whose
-    merging step drops part of the events), ``pileup``, ``seed``, ``threads``, ``processes`` (the
+    ``events * events_factor + events_margin``, whole numbers, for a
+    generator whose merging step drops part of the events), ``pileup``, ``seed``, ``threads``, ``processes`` (the
     Pandora stage's process count), ``run_size`` and ``chunk_size`` (packaging;
     both set to ``events``, because the one run holds all events and they go
     into one file per table) and ``hard_scatter_file`` (where the MadGraph
@@ -207,7 +206,7 @@ def _apply_runtime_overrides(
                 continue
             if key == "events" and "events_factor" in cfg:
                 # FxFx merging keeps about half of the MadGraph events.
-                value = int(math.ceil(value * float(cfg["events_factor"]))) + int(cfg.get("events_margin", 0))
+                value = value * _whole_number(cfg, "events_factor") + _whole_number(cfg, "events_margin")
             cfg[key] = value
 
         name = f"{stage['stage']}__{Path(stage['config_path']).name}"
@@ -219,6 +218,27 @@ def _apply_runtime_overrides(
         new_manifest.append(new_stage)
 
     return new_manifest
+
+
+def _whole_number(cfg: Dict[str, object], key: str) -> int:
+    """``cfg[key]`` (0 if absent) as a non-negative whole number, as run_pipeline_docker.sh reads it."""
+    value = cfg.get(key, 0)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{key} must be a non-negative whole number, got {value!r}")
+    return value
+
+
+def _check_hard_scatter_events(path: Path, needed: int) -> None:
+    """Fail right after MadGraph if it showered fewer events than the run needs."""
+    if not path.is_file():
+        return  # another layout; the Pythia stage reports a missing file itself
+    found = count_hepmc_events(path)
+    if found < needed:
+        raise RuntimeError(
+            f"MadGraph Generation wrote {found} showered events to {path}, fewer than the "
+            f"{needed} of the run (FxFx merging keeps about half of the generated events). "
+            "Run again with another seed or output directory."
+        )
 
 
 def _default_output_dir(channel: str, pileup: int, events: int) -> Path:
@@ -472,20 +492,6 @@ def simulate(
     manifest = generate_stage_manifest(
         resolved_channel, prod_root=prod, particle_flow=use_particle_flow
     )
-    if prebuilt_madgraph:
-        manifest, compile_reason = use_prebuilt_process(
-            manifest,
-            channel=resolved_channel,
-            processes=pinned.madgraph_processes,
-            prod_root=prod,
-            output_dir=out_dir,
-            cache_dir=default_cache_root() / "madgraph",
-            sim_image=resolved_sim_image,
-            pinned_sim_image=load_pipeline_config(environ={}).sim_image,
-            quiet=quiet,
-        )
-        if compile_reason and not quiet:
-            print(f"Compiling the MadGraph process in this run: {compile_reason}.")
     if threads is None:
         threads = default_threads(resolved_events)
     # Apply the caller's kwargs by writing per-run stage configs under
@@ -502,6 +508,23 @@ def simulate(
         threads=threads,
         pandora_processes=pandora_processes,
     )
+    # After the per-run configs: writing them reserves the run in out_dir.
+    if prebuilt_madgraph:
+        manifest, compile_reason = use_prebuilt_process(
+            manifest,
+            channel=resolved_channel,
+            processes=pinned.madgraph_processes,
+            prod_root=prod,
+            output_dir=out_dir,
+            cache_dir=default_cache_root() / "madgraph",
+            sim_image=resolved_sim_image,
+            pinned_sim_image=load_pipeline_config(environ={}).sim_image,
+            quiet=quiet,
+        )
+        if compile_reason and not quiet:
+            print(f"Compiling the MadGraph process in this run: {compile_reason}.")
+    stage_ids = [stage["stage"] for stage in manifest]
+    hard_scatter_dir = f"all/{run_id}" if run_id.isdigit() else run_id
 
     def _on_start(i: int, total: int, name: str) -> None:
         if not quiet:
@@ -510,7 +533,11 @@ def simulate(
     def _on_end(i: int, total: int, name: str, rc: int) -> None:
         if not quiet:
             status = "done" if rc == 0 else f"FAILED (exit {rc})"
-            print(f"  [{i + 1}/{total}] {name} — {status}", flush=True)
+            print(f"  [{i + 1}/{total}] {name}: {status}", flush=True)
+        if rc == 0 and stage_ids[i] == "madgraph_generation":
+            _check_hard_scatter_events(
+                out_dir / "runs" / hard_scatter_dir / "events.hepmc.gz", resolved_events
+            )
 
     if not quiet:
         print(

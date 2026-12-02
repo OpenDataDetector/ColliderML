@@ -96,16 +96,38 @@ def test_vfs_store_gets_its_own_option_and_root_podman_none() -> None:
 
 def test_storage_dir_sets_root_and_runroot_but_not_for_podman_hpc() -> None:
     settings = docker_mod.detect_runtime_settings(
-        "podman", info=_podman_info(uid_sizes=(1, 65536)), storage_dir="/tmp/me/containers"
+        "podman", info=_podman_info(uid_sizes=(1, 65536), options={"overlay.mountopt": "nodev"}),
+        storage_dir="/tmp/me/containers",
     )
+    # --root drops the configured driver options, so they are passed along
     assert settings.global_args == (
         "--root", "/tmp/me/containers/storage", "--runroot", "/tmp/me/containers/run",
+        "--storage-opt", "overlay.mountopt=nodev",
     )
     hpc = docker_mod.detect_runtime_settings(
         "podman-hpc", info=_podman_info(selinux=True), storage_dir="/tmp/me/containers", tun_usable=False
     )
     assert hpc.global_args == ()
     assert hpc.run_args == ("--security-opt", "label=disable", "--network", "host")
+
+
+def test_structured_graph_options_become_valid_storage_options() -> None:
+    # podman info reports mount_program as a mapping and image stores as a list
+    options = {
+        "overlay.mount_program": {"Executable": "/usr/bin/fuse-overlayfs", "Package": "fuse-overlayfs-1.13",
+                                  "Version": "fuse-overlayfs: version 1.13"},
+        "overlay.imagestore": ["/opt/store-a", "/opt/store-b"],
+        "overlay.force_mask": "",
+        "overlay.skip_mount_home": False,
+    }
+    settings = docker_mod.detect_runtime_settings("podman", info=_podman_info(driver="overlay", options=options))
+    assert settings.global_args == (
+        "--storage-opt", "overlay.mount_program=/usr/bin/fuse-overlayfs",
+        "--storage-opt", "overlay.imagestore=/opt/store-a",
+        "--storage-opt", "overlay.imagestore=/opt/store-b",
+        "--storage-opt", "overlay.skip_mount_home=false",
+        "--storage-opt", "overlay.ignore_chown_errors=true",
+    )
 
 
 def test_selinux_falls_back_to_the_host_when_info_is_missing() -> None:
@@ -137,7 +159,7 @@ def test_runtime_settings_probes_once_and_applies_everywhere(
     assert docker_mod.pull_image("img:1", runtime="docker", interactive=False) is True
     store = ["--root", str(tmp_path / "store" / "storage"), "--runroot", str(tmp_path / "store" / "run")]
     assert calls[0] == ["docker", "--version"]
-    assert calls[1] == ["docker", *store, "info", "--format", "json"]
+    assert calls[1] == ["docker", "info", "--format", "json"]  # the configured store
     chown = ["--storage-opt", "overlay.ignore_chown_errors=true"]
     assert calls[2] == ["docker", *store, *chown, "image", "inspect", "img:1"]
     docker_mod.run_stage(prod_root=_prod_checkout(tmp_path), output_dir=tmp_path / "out",

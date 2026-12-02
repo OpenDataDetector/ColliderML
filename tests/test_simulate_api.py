@@ -240,6 +240,18 @@ def test_simulate_passes_the_default_threads_and_the_prebuilt_switch(
     assert used["threads"] == 3
 
 
+def test_too_few_showered_events_stop_the_run_after_madgraph(tmp_path: Path) -> None:
+    import gzip
+
+    path = tmp_path / "events.hepmc.gz"
+    with gzip.open(path, "wb") as fh:
+        fh.write(b"E 0 1 1\nE 1 1 1\n")
+    api_mod._check_hard_scatter_events(path, 2)
+    with pytest.raises(RuntimeError, match="2 showered events"):
+        api_mod._check_hard_scatter_events(path, 3)
+    api_mod._check_hard_scatter_events(tmp_path / "missing.hepmc.gz", 3)
+
+
 def test_simulate_with_preset_applies_defaults(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -652,6 +664,18 @@ class TestRuntimeOverrides:
         )
         mg, py = (yaml.safe_load(_host_path(tmp_path / "out", m["config_path"]).read_text()) for m in new)
         assert mg["events"] == 38 and py["events"] == 7
+
+    def test_overlay_refuses_a_fractional_events_factor(self, tmp_path: Path) -> None:
+        import yaml
+
+        from colliderml.simulate.api import _apply_runtime_overrides
+
+        (tmp_path / "mg.yaml").write_text(yaml.safe_dump({"events": 10, "events_factor": 2.5}))
+        with pytest.raises(ValueError, match="whole number"):
+            _apply_runtime_overrides(
+                [{"stage": "madgraph_generation", "config_path": "mg.yaml"}],
+                prod_root=tmp_path, output_dir=tmp_path / "out", run_id="0", events=3, pileup=0, seed=1,
+            )
 
     @pytest.mark.parametrize("run_id,expected", [
         ("0", "/output/runs/all/0/events.hepmc.gz"),

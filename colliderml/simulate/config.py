@@ -35,23 +35,26 @@ class MadGraphProcess:
     of a channel, which takes minutes for a process without extra jets and
     hours for the merged ttbar process. The compiled process only works in the
     image it was built in, so it is used only when the run uses the pinned sim
-    image and the production checkout has the same init config it was built
-    from (``init_config_sha256``).
+    image and the production checkout has the same init config
+    (``init_config_sha256``) and the same build scripts (``build_inputs``).
 
     Attributes:
         url: Download location of the ``madgraph_process.tgz``.
         sha256: Checksum of that file.
-        size_mb: Size, for the progress message.
+        size: Size of that file in bytes; a download that grows past it stops.
         init_config: Init config it was built from, relative to the production
             checkout.
         init_config_sha256: Checksum of that config file.
+        build_inputs: Other files of the production checkout that build the
+            process (relative path to sha256).
     """
 
     url: str
     sha256: str
-    size_mb: float
+    size: int
     init_config: str
     init_config_sha256: str
+    build_inputs: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -103,13 +106,14 @@ def load_pipeline_config(environ: Optional[Mapping[str, str]] = None) -> Pipelin
             processes[str(channel)] = MadGraphProcess(
                 url=str(entry["url"]),
                 sha256=str(entry["sha256"]).lower(),
-                size_mb=float(entry.get("size_mb", 0)),
+                size=int(entry["size"]),
                 init_config=str(entry["init_config"]),
                 init_config_sha256=str(entry["init_config_sha256"]).lower(),
+                build_inputs={str(k): str(v).lower() for k, v in (entry.get("build_inputs") or {}).items()},
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(
-                f"{_CONFIG_FILENAME}: madgraph_processes.{channel} needs url, sha256, "
+                f"{_CONFIG_FILENAME}: madgraph_processes.{channel} needs url, sha256, size, "
                 f"init_config and init_config_sha256 ({exc})."
             ) from exc
     return PipelineConfig(**values, madgraph_processes=processes)

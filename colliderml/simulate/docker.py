@@ -124,7 +124,7 @@ def detect_runtime_settings(
       otherwise. The options the store already has are passed along, because
       ``--storage-opt`` replaces them.
     * ``storage_dir`` (from ``$COLLIDERML_CONTAINER_STORAGE``): ``--root`` and
-      ``--runroot`` under it.
+      ``--runroot`` under it, with the driver options of the configured store.
 
     ``podman-hpc`` manages its own image store, so it only gets the ``run``
     options.
@@ -132,8 +132,8 @@ def detect_runtime_settings(
     Args:
         runtime: Runtime binary (name or path).
         version_text: Output of ``<runtime> --version``.
-        info: Parsed ``<runtime> info --format json`` (Podman only), read with
-            ``storage_dir`` applied.
+        info: Parsed ``<runtime> info --format json`` (Podman only) of the
+            configured store, read without ``--root``.
         tun_usable: Whether ``/dev/net/tun`` can be opened on this host.
         selinux_enforcing: Whether SELinux is enforcing on this host (used when
             ``info`` does not say).
@@ -156,11 +156,6 @@ def detect_runtime_settings(
     run_args: List[str] = []
     notes: List[str] = []
 
-    if name != "podman-hpc" and storage_dir:
-        root = Path(storage_dir).expanduser()
-        global_args += ["--root", str(root / "storage"), "--runroot", str(root / "run")]
-        notes.append(f"image store under {root} (${CONTAINER_STORAGE_ENV})")
-
     selinux = security.get("selinuxEnabled")
     if (_is_truthy(selinux) if selinux is not None else selinux_enforcing):
         run_args += ["--security-opt", "label=disable"]
@@ -182,20 +177,52 @@ def detect_runtime_settings(
     driver = str(store.get("graphDriverName") or "")
     options = store.get("graphOptions") if isinstance(store.get("graphOptions"), dict) else {}
     chown_key = f"{driver}.ignore_chown_errors"
-    if (
+    needs_chown = (
         name != "podman-hpc"
         and rootless
         and 0 < mapped <= 1
         and driver in ("overlay", "vfs")
         and not _is_truthy(options.get(chown_key))
-    ):
-        for key, value in options.items():
-            if key != chown_key:
-                global_args += ["--storage-opt", f"{key}={value}"]
-        global_args += ["--storage-opt", f"{chown_key}=true"]
-        notes.append(f"no subordinate UID range for this user: {chown_key}=true")
+    )
+    relocate = name != "podman-hpc" and bool(storage_dir)
+    if relocate or needs_chown:
+        # --root and --storage-opt both drop the configured driver options, so the
+        # ones of the configured store (read without --root) are passed explicitly.
+        if relocate:
+            root = Path(str(storage_dir)).expanduser()
+            global_args += ["--root", str(root / "storage"), "--runroot", str(root / "run")]
+            notes.append(f"image store under {root} (${CONTAINER_STORAGE_ENV})")
+        for option in _storage_options(options):
+            global_args += ["--storage-opt", option]
+        if needs_chown:
+            global_args += ["--storage-opt", f"{chown_key}=true"]
+            notes.append(f"no subordinate UID range for this user: {chown_key}=true")
 
     return RuntimeSettings(tuple(global_args), tuple(run_args), tuple(notes))
+
+
+def _storage_options(options: Mapping[str, object]) -> List[str]:
+    """``key=value`` storage options from the ``graphOptions`` of ``podman info``.
+
+    ``podman info`` reports ``<driver>.mount_program`` as a mapping with the
+    ``Executable``, and list-valued options (additional image stores) as lists;
+    those become the executable path and one option per entry.
+    """
+    out: List[str] = []
+    for key, value in options.items():
+        if isinstance(value, dict):
+            value = value.get("Executable") or value.get("executable")
+            values = [value] if value else []
+        elif isinstance(value, (list, tuple)):
+            values = [v for v in value if v not in (None, "")]
+        elif isinstance(value, bool):
+            values = ["true" if value else "false"]
+        elif value is None or value == "":
+            values = []
+        else:
+            values = [value]
+        out += [f"{key}={v}" for v in values]
+    return out
 
 
 def _tun_usable() -> bool:
@@ -242,10 +269,10 @@ def runtime_settings(runtime: str) -> RuntimeSettings:
     name = Path(runtime).name
     info: Dict[str, object] = {}
     if name in ("podman", "podman-hpc") or "podman" in version_text.lower():
-        pre = detect_runtime_settings(runtime, version_text=version_text, storage_dir=storage_dir or None,
-                                      info={"host": {"security": {"rootless": False}}})
+        # The configured store, without --root: its options are what a relocated
+        # store has to be given explicitly.
         try:
-            parsed = json.loads(_probe([runtime, *pre.global_args, "info", "--format", "json"]) or "{}")
+            parsed = json.loads(_probe([runtime, "info", "--format", "json"]) or "{}")
             info = parsed if isinstance(parsed, dict) else {}
         except ValueError:
             info = {}
