@@ -25,10 +25,11 @@ import os
 import shutil
 import stat
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from dataclasses import dataclass, replace
-from typing import Dict, List, Mapping, Optional
+from typing import Dict, List, Mapping, Optional, Tuple
 
 import yaml
 
@@ -38,6 +39,18 @@ from colliderml.simulate.config import MadGraphProcess
 INIT_STAGE = "madgraph_init"
 
 _BLOCK = 1 << 20
+
+
+def display_url(url: str) -> str:
+    """``url`` without user name, password, query and fragment, for messages and metadata."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return "<unparsable URL>"
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    return urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
 def file_sha256(path: Path) -> str:
@@ -91,7 +104,7 @@ def download_process(process: MadGraphProcess, cache_dir: Path, *, quiet: bool =
         return target
     if not quiet:
         print(
-            f"Downloading the compiled MadGraph process ({process.size / 1e6:.0f} MB) from {process.url}",
+            f"Downloading the compiled MadGraph process ({process.size / 1e6:.0f} MB) from {display_url(process.url)}",
             flush=True,
         )
     fd, tmp_name = tempfile.mkstemp(dir=cache_dir, prefix=f".{process.sha256}.", suffix=".part")
@@ -106,12 +119,12 @@ def download_process(process: MadGraphProcess, cache_dir: Path, *, quiet: bool =
                     break
                 received += len(block)
                 if received > process.size:
-                    raise ValueError(f"{process.url} is larger than the expected {process.size} bytes")
+                    raise ValueError(f"{display_url(process.url)} is larger than the expected {process.size} bytes")
                 digest.update(block)
                 out.write(block)
         if received != process.size or digest.hexdigest() != process.sha256:
             raise ValueError(
-                f"{process.url} gave {received} bytes with sha256 {digest.hexdigest()}, "
+                f"{display_url(process.url)} gave {received} bytes with sha256 {digest.hexdigest()}, "
                 f"expected {process.size} bytes with sha256 {process.sha256}"
             )
         os.replace(tmp, target)
@@ -217,6 +230,9 @@ FXFX = "fxfx"
 #: NLO without extra jets (the ttbar process of colliderml 0.5.0), compiled in the run.
 SIMPLE = "simple"
 
+#: The MadGraph config of a pipeline checkout that is not the pinned FxFx one, compiled in the run.
+CUSTOM = "custom"
+
 #: Stage configs of the simple process: ``<name>_simple.yaml`` next to each of these.
 SIMPLE_STAGES = (INIT_STAGE, "madgraph_generation")
 
@@ -226,7 +242,9 @@ class MadGraphChoice:
     """Which MadGraph process a run uses, and why.
 
     Attributes:
-        process: :data:`FXFX` or :data:`SIMPLE`.
+        process: :data:`FXFX`, :data:`SIMPLE`, or :data:`CUSTOM` when the
+            run compiles an init config of the checkout that is not the
+            pinned FxFx one.
         prebuilt: ``True`` when the compiled FxFx process is downloaded and
             the MadGraph Init stage is skipped.
         reason: Why the compiled FxFx process is not used (``None`` when it is).
@@ -340,14 +358,52 @@ def choose_process(
             process = replace(process, url=url)
         try:
             destination = process_destination(prod_root / process.init_config, output_dir)
-            cached = download_process(process, cache_dir, quiet=quiet)
+            reason = _generation_reads_elsewhere(manifest, prod_root, output_dir, destination)
+            if reason is None:
+                cached = download_process(process, cache_dir, quiet=quiet)
         except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
-            reason = f"the download from {process.url} failed ({exc})"
-        else:
+            reason = f"the download from {display_url(process.url)} failed ({exc})"
+        if reason is None:
             return MadGraphChoice(FXFX, True, None, cached, destination)
     if mode == "compile" or not try_prebuilt:
-        return MadGraphChoice(FXFX, False, reason)
+        return MadGraphChoice(_compiled_label(manifest, process, prod_root), False, reason)
     return MadGraphChoice(SIMPLE, False, reason)
+
+
+def _stage_config(manifest: List[Dict[str, str]], stage_id: str) -> Optional[str]:
+    for stage in manifest:
+        if stage["stage"] == stage_id:
+            return stage["config_path"]
+    return None
+
+
+def _generation_reads_elsewhere(
+    manifest: List[Dict[str, str]], prod_root: Path, output_dir: Path, destination: Path
+) -> Optional[str]:
+    """``None`` if the Generation stage reads the process from ``destination``, else why not."""
+    generation = _stage_config(manifest, "madgraph_generation")
+    if generation is None:
+        return None
+    try:
+        source = process_destination(prod_root / generation, output_dir)
+    except (OSError, ValueError, KeyError) as exc:
+        return f"the generation config does not say where it reads the process ({exc})"
+    if source != destination:
+        return "the generation config reads the process from another directory than the init config writes it"
+    return None
+
+
+def _compiled_label(
+    manifest: List[Dict[str, str]], process: Optional[MadGraphProcess], prod_root: Path
+) -> str:
+    """:data:`FXFX` if the init config the run compiles is the pinned FxFx one, else :data:`CUSTOM`."""
+    init = _stage_config(manifest, INIT_STAGE)
+    if process is None or init is None or init != process.init_config:
+        return CUSTOM
+    path = prod_root / init
+    if not path.is_file() or file_sha256(path) != process.init_config_sha256:
+        return CUSTOM
+    return FXFX
 
 
 def simple_manifest(manifest: List[Dict[str, str]], prod_root: Path) -> List[Dict[str, str]]:
@@ -406,12 +462,49 @@ def choice_message(choice: MadGraphChoice) -> Optional[str]:
             "  To compile the FxFx process instead (hours), use madgraph_process=\"compile\",\n"
             f"  --madgraph-process compile or {ENV_MADGRAPH_PROCESS}=compile."
         )
+    if choice.process == CUSTOM:
+        return (
+            f"warning: compiling the MadGraph process of this pipeline checkout: {choice.reason}.\n"
+            "  Its init config is not the FxFx one the library pins, so the run is recorded as\n"
+            "  madgraph_process='custom'. The FxFx process takes hours to compile."
+        )
     return (
         f"warning: compiling the FxFx ttbar MadGraph process in this run: {choice.reason}.\n"
         "  This takes hours (13 h for one of the released campaigns) before the first event.\n"
         "  The simple process (NLO without extra jets) compiles in about 5 minutes:\n"
         f"  madgraph_process=\"simple\", --madgraph-process simple or {ENV_MADGRAPH_PROCESS}=simple."
     )
+
+
+def use_prebuilt_process(
+    manifest: List[Dict[str, str]],
+    *,
+    channel: str,
+    processes: Dict[str, MadGraphProcess],
+    prod_root: Path,
+    output_dir: Path,
+    cache_dir: Path,
+    sim_image: str,
+    pinned_sim_image: str,
+    quiet: bool = False,
+) -> Tuple[List[Dict[str, str]], Optional[str]]:
+    """The 0.5.1 interface: the compiled process if it applies, else the Init stage stays.
+
+    Returns ``(manifest without the Init stage, None)`` when the compiled
+    process is in place, else ``(manifest, reason)``; ``(manifest, None)``
+    for a channel without an Init stage. Kept for callers of 0.5.1; new code
+    uses :func:`choose_process` and :func:`place_prebuilt`.
+    """
+    choice = choose_process(
+        manifest, mode="compile", try_prebuilt=True, channel=channel, processes=processes,
+        prod_root=prod_root, output_dir=output_dir, cache_dir=cache_dir, sim_image=sim_image,
+        pinned_sim_image=pinned_sim_image, quiet=quiet,
+    )
+    if choice is None:
+        return manifest, None
+    if choice.prebuilt:
+        return place_prebuilt(manifest, choice, output_dir), None
+    return manifest, choice.reason
 
 
 def count_hepmc_events(path: Path) -> int:
@@ -423,6 +516,7 @@ def count_hepmc_events(path: Path) -> int:
 
 __all__ = [
     "ENV_MADGRAPH_PROCESS",
+    "CUSTOM",
     "ENV_MADGRAPH_URL",
     "FXFX",
     "MADGRAPH_PROCESS_MODES",
@@ -432,10 +526,12 @@ __all__ = [
     "choice_message",
     "choose_process",
     "count_hepmc_events",
+    "display_url",
     "download_process",
     "file_sha256",
     "place_prebuilt",
     "process_destination",
     "resolve_mode",
     "simple_manifest",
+    "use_prebuilt_process",
 ]

@@ -337,7 +337,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--build-madgraph",
         action="store_true",
         help="Compile the FxFx ttbar MadGraph process in the run (hours) instead of "
-        "downloading the one compiled in the pinned sim image.",
+        "downloading the one compiled in the pinned sim image. With --madgraph-process simple "
+        "the simple process runs instead.",
     )
     p_sim.add_argument(
         "--madgraph-process",

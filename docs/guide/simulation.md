@@ -165,10 +165,12 @@ warning: the compiled FxFx ttbar MadGraph process cannot be used: the download f
 
 For comparisons with the released data, use the `fxfx` process.
 `--build-madgraph` (`prebuilt_madgraph=False`) skips the download and
-compiles the `fxfx` process.
+compiles the `fxfx` process; with `--madgraph-process simple` the simple
+process runs instead. The choice applies to local runs only.
 
 The process a run used is in `result.madgraph_process`, `"fxfx"` or
-`"simple"`. `result.madgraph_prebuilt` says whether it was downloaded, and
+`"simple"`. A run that compiles an init config other than the pinned FxFx
+one, from your own pipeline checkout, is recorded as `"custom"`. `result.madgraph_prebuilt` says whether it was downloaded, and
 `result.madgraph_reason` why the download was not used. The same fields are
 under `madgraph` in `run_metadata.json`, next to the stage configs in
 `configs/0/` and, for a particle-flow run, next to the tables in `parquet/`.

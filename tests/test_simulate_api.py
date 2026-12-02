@@ -805,3 +805,62 @@ class TestRuntimeOverrides:
         )
         cfg = yaml.safe_load(_host_path(tmp_path / "out", new[0]["config_path"]).read_text())
         assert cfg["hard_scatter_file"] == expected
+
+
+def test_remote_runs_refuse_an_explicit_madgraph_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValueError, match="local runs only"):
+        simulate(channel="ttbar", events=4, remote=True, madgraph_process="simple")
+
+
+def test_metadata_next_to_the_tables_is_best_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    _install_simulate_stubs(monkeypatch, tmp_path)
+    real_write = Path.write_text
+
+    def fake_run_pipeline(**kwargs: Any) -> List[StageRun]:
+        (Path(kwargs["output_dir"]) / "parquet").mkdir()
+        return [StageRun(name=s["name"], stage=s["stage"], returncode=0) for s in kwargs["stage_manifest"]]
+
+    def refusing_write(self: Path, *args: Any, **kwargs: Any) -> int:
+        if self.parent.name == "parquet":
+            raise PermissionError("root-owned")
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(api_mod, "run_pipeline", fake_run_pipeline)
+    monkeypatch.setattr(Path, "write_text", refusing_write)
+    result = simulate(preset="ttbar-pflow-quick", output_dir=tmp_path / "out", quiet=True)
+    assert "could not write" in capsys.readouterr().err
+    assert result.metadata_path.is_file()
+
+
+def test_a_placement_error_stops_with_a_clear_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from colliderml.simulate.madgraph import MadGraphChoice
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    captured["choice"] = MadGraphChoice("fxfx", True, None, tmp_path / ("a" * 64 + ".tgz"), tmp_path / "x.tgz")
+
+    def failing_place(manifest: Any, choice: Any, out: Any) -> Any:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(api_mod, "place_prebuilt", failing_place)
+    with pytest.raises(RuntimeError, match="Could not put the compiled MadGraph process"):
+        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
+    assert not captured["run_pipeline"]
+
+
+def test_no_warning_before_a_missing_simple_config_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from colliderml.simulate.madgraph import MadGraphChoice
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    captured["choice"] = MadGraphChoice("simple", False, "the download failed")
+
+    def missing(manifest: Any, prod: Any) -> Any:
+        raise FileNotFoundError("no simple config")
+
+    monkeypatch.setattr(api_mod, "simple_manifest", missing)
+    with pytest.raises(FileNotFoundError):
+        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
+    assert "warning" not in capsys.readouterr().err

@@ -76,7 +76,8 @@ Runs the full pipeline for one (channel, events, pileup) configuration.
   in the run (hours). `"simple"`: always the simple process, without the
   download. `None` (the default) reads `COLLIDERML_MADGRAPH_PROCESS`, else
   `"auto"`. The simple process gives fewer tracks per event: about 46 in our
-  tests, 53 with the FxFx process. See
+  tests, 53 with the FxFx process. Local runs only: with `remote=True` an
+  explicit value is a `ValueError`. See
   [The MadGraph process](../guide/simulation.md#the-madgraph-process).
 - `remote`: when `True`, submits to the SaaS backend instead of running
   locally. Requires `pip install "colliderml[remote]"` and a HuggingFace
@@ -148,7 +149,7 @@ class SimulationResult:
 | `stages` | One `StageRun(name, stage, returncode)` per executed stage. |
 | `remote_request_id` | Backend request ID (set only when `remote=True`). |
 | `particle_flow` | Whether particle flow and final tables were produced. |
-| `madgraph_process` | `"fxfx"` (NLO ttbar with up to two extra jets, FxFx merged, as in the released samples), `"simple"` (NLO ttbar without extra jets), or `None` for a channel without MadGraph. |
+| `madgraph_process` | `"fxfx"` (NLO ttbar with up to two extra jets, FxFx merged, as in the released samples), `"simple"` (NLO ttbar without extra jets), `"custom"` (an init config of your own pipeline checkout that is not the pinned FxFx one, compiled in the run), or `None` for a channel without MadGraph. |
 | `madgraph_prebuilt` | `True` when the compiled FxFx process was downloaded instead of compiled in the run. |
 | `madgraph_reason` | Why the compiled FxFx process was not used; `None` when it was. |
 
@@ -157,9 +158,11 @@ Properties and methods:
 - `parquet_dir`: `<output_dir>/parquet/`, final tables of a particle-flow
   run laid out as `{truth,reco}/<table>/*.parquet`.
 - `metadata_path`: `<output_dir>/configs/<run_id>/run_metadata.json`, with
-  the library version, channel, events, pile-up, seed, pipeline ref, images
+  the library version, channel, events, pile-up, seed, pipeline ref and
+  commit, images
   and, under `madgraph`, the three MadGraph fields above. A particle-flow
-  run also writes it to `parquet_dir`.
+  run also writes it to `parquet_dir` (with a warning instead if that
+  directory is not writable, as with Docker, which writes it as root).
 - `list_files()`: sorted `list[Path]` of every file under `run_dir`.
 - `tables()`: `dict[str, list[Path]]` of final parquet files by table name
   (`"pfos"`, `"tracks"`, ...); empty without particle flow.

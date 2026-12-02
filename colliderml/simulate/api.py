@@ -41,6 +41,7 @@ from colliderml.simulate.madgraph import (
     choice_message,
     choose_process,
     count_hepmc_events,
+    UnsafeOutputError,
     place_prebuilt,
     resolve_mode,
     simple_manifest,
@@ -70,8 +71,10 @@ class SimulationResult:
             parquet tables.
         madgraph_process: MadGraph process of the run: ``"fxfx"`` (NLO ttbar
             with up to two extra jets, FxFx merged, as in the released
-            samples), ``"simple"`` (NLO ttbar without extra jets), or ``None``
-            for a channel without MadGraph.
+            samples), ``"simple"`` (NLO ttbar without extra jets),
+            ``"custom"`` (the init config of a pipeline checkout that is not
+            the pinned FxFx one, compiled in the run), or ``None`` for a
+            channel without MadGraph.
         madgraph_prebuilt: ``True`` when the compiled FxFx process was
             downloaded instead of compiled in the run.
         madgraph_reason: Why the compiled FxFx process was not used.
@@ -274,6 +277,24 @@ def _library_version() -> str:
     return __version__
 
 
+def _git_commit(checkout: Path) -> Optional[str]:
+    """Commit of a git checkout, with ``-dirty`` for local changes; ``None`` if git cannot tell."""
+    import subprocess
+
+    def git(*args: str) -> Optional[str]:
+        try:
+            out = subprocess.run(["git", "-C", str(checkout), *args], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return out.stdout.strip() if out.returncode == 0 else None
+
+    commit = git("rev-parse", "HEAD")
+    if not commit:
+        return None
+    status = git("status", "--porcelain", "--untracked-files=no")
+    return f"{commit}-dirty" if status else commit
+
+
 def _default_output_dir(channel: str, pileup: int, events: int) -> Path:
     """Compute a sensible default output directory if the caller didn't give one."""
     return (Path.cwd() / "colliderml_output" / f"{channel}_pu{pileup}_{events}evt").resolve()
@@ -424,6 +445,7 @@ def simulate(
             ``"compile"``: the FxFx process, compiled in the run (hours).
             ``"simple"``: always the simple process, without the download.
             Defaults to ``$COLLIDERML_MADGRAPH_PROCESS``, else ``"auto"``.
+            Local runs only.
         remote: If ``True``, submit the job to the SaaS backend instead of
             running locally. Requires ``pip install 'colliderml[remote]'``.
             The backend does not run particle flow yet.
@@ -473,6 +495,10 @@ def simulate(
     mg_mode = resolve_mode(madgraph_process)
 
     if remote:
+        if madgraph_process is not None:
+            raise ValueError(
+                "madgraph_process applies to local runs only; the backend chooses its own process."
+            )
         if use_particle_flow:
             raise ValueError(
                 "Particle flow is not available with remote=True yet. Run it locally, "
@@ -553,11 +579,11 @@ def simulate(
         quiet=quiet,
     )
     if choice is not None:
+        if choice.process == SIMPLE:
+            manifest = simple_manifest(manifest, prod)
         message = choice_message(choice)
         if message:
             print(message, file=sys.stderr, flush=True)
-        if choice.process == SIMPLE:
-            manifest = simple_manifest(manifest, prod)
     if threads is None:
         threads = default_threads(resolved_events)
     # Apply the caller's kwargs by writing per-run stage configs under
@@ -576,7 +602,15 @@ def simulate(
     )
     # After the per-run configs: writing them reserves the run in out_dir.
     if choice is not None and choice.prebuilt:
-        manifest = place_prebuilt(manifest, choice, out_dir)
+        try:
+            manifest = place_prebuilt(manifest, choice, out_dir)
+        except UnsafeOutputError:
+            raise
+        except OSError as exc:
+            raise RuntimeError(
+                f"Could not put the compiled MadGraph process into {choice.destination} ({exc}). "
+                "Choose a new output_dir."
+            ) from exc
     metadata = {
         "colliderml_version": _library_version(),
         "channel": resolved_channel,
@@ -586,6 +620,7 @@ def simulate(
         "particle_flow": use_particle_flow,
         "production_ref": pinned.production_ref if prod_root is None else None,
         "production_checkout": str(prod),
+        "production_commit": _git_commit(prod),
         "sim_image": resolved_sim_image,
         "reco_image": resolved_reco_image if use_particle_flow else None,
         "madgraph": choice.metadata() if choice is not None else None,
@@ -646,7 +681,15 @@ def simulate(
     )
     if use_particle_flow and result.parquet_dir.is_dir():
         # the tables carry the provenance of the run that wrote them
-        (result.parquet_dir / METADATA_NAME).write_text(metadata_text, encoding="utf-8")
+        try:
+            (result.parquet_dir / METADATA_NAME).write_text(metadata_text, encoding="utf-8")
+        except OSError as exc:
+            # e.g. parquet/ written as root by Docker
+            print(
+                f"warning: could not write {result.parquet_dir / METADATA_NAME} ({exc}); "
+                f"the run metadata is in {metadata_file}",
+                file=sys.stderr,
+            )
     if not quiet:
         print(f"Done. Output: {run_dir}")
         if choice is not None:

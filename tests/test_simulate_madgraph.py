@@ -13,6 +13,7 @@ from colliderml.simulate import madgraph as mg_mod
 from colliderml.simulate.config import MadGraphProcess, load_pipeline_config
 
 INIT = "configs_development/docker_test/ttbar/madgraph_init_config.yaml"
+GEN = "configs_development/docker_test/ttbar/madgraph_generation_config.yaml"
 
 
 def _sha(data: bytes) -> str:
@@ -23,8 +24,9 @@ def _setup(tmp_path: Path, payload: bytes = b"compiled process") -> tuple:
     prod = tmp_path / "prod"
     init = prod / INIT
     init.parent.mkdir(parents=True)
-    init.write_text(yaml.safe_dump({"campaign": "docker_test", "dataset": "ttbar", "version": "v1",
-                                    "common": {"output_base_dir": "/output"}}))
+    where = {"campaign": "docker_test", "dataset": "ttbar", "version": "v1", "common": {"output_base_dir": "/output"}}
+    init.write_text(yaml.safe_dump(dict(where, mg_generate_command="generate p p > t t~ [QCD]\nadd process p p > t t~ j [QCD]\n")))
+    (prod / GEN).write_text(yaml.safe_dump(dict(where, events=50)))
     source = tmp_path / "published.tgz"
     source.write_bytes(payload)
     builder = prod / "scripts" / "simulation" / "madgraph_init.py"
@@ -35,7 +37,7 @@ def _setup(tmp_path: Path, payload: bytes = b"compiled process") -> tuple:
                               build_inputs={"scripts/simulation/madgraph_init.py": _sha(builder.read_bytes())})
     manifest: List[Dict[str, str]] = [
         {"stage": "madgraph_init", "config_path": INIT},
-        {"stage": "madgraph_generation", "config_path": "g.yaml"},
+        {"stage": "madgraph_generation", "config_path": GEN},
     ]
     return prod, process, manifest
 
@@ -97,8 +99,39 @@ def test_a_mismatch_falls_back_to_the_simple_process(tmp_path: Path, change: str
     assert "46" in message and "53" in message and "62" in message and "compile" in message
     # with the opt-in, the FxFx process is compiled instead
     choice = _choose(tmp_path, prod, process, manifest, mode="compile", **kw)
-    assert (choice.process, choice.prebuilt) == ("fxfx", False) and choice.reason
+    # a changed (or unpinned) init config is not recorded as the FxFx process
+    expected = "custom" if change in ("config", "channel") else "fxfx"
+    assert (choice.process, choice.prebuilt) == (expected, False) and choice.reason
     assert "hours" in mg_mod.choice_message(choice)
+
+
+def test_generation_reading_another_process_directory_is_a_mismatch(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    gen = yaml.safe_load((prod / GEN).read_text())
+    (prod / GEN).write_text(yaml.safe_dump(dict(gen, version="v1_simple")))
+    choice = _choose(tmp_path, prod, process, manifest)
+    assert choice.process == "simple" and "another directory" in choice.reason
+    assert not (tmp_path / "cache").exists()
+
+
+def test_urls_in_messages_carry_no_credentials(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    secret = "http://user:pw@127.0.0.1:9/p.tgz?token=abc#frag"
+    choice = _choose(tmp_path, prod, process, manifest, url=secret)
+    assert "http://127.0.0.1:9/p.tgz" in choice.reason
+    for word in ("user", "pw", "token", "abc", "frag"):
+        assert word not in choice.reason
+    assert mg_mod.display_url("https://host/a.tgz") == "https://host/a.tgz"
+
+
+def test_the_0_5_1_interface_still_works(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    args = dict(channel="ttbar", processes={"ttbar": process}, prod_root=prod, output_dir=tmp_path / "out",
+                cache_dir=tmp_path / "cache", sim_image="sim@1", pinned_sim_image="sim@1", quiet=True)
+    new, reason = mg_mod.use_prebuilt_process(manifest, **args)
+    assert reason is None and [m["stage"] for m in new] == ["madgraph_generation"]
+    new, reason = mg_mod.use_prebuilt_process(manifest, **dict(args, sim_image="sim@2"))
+    assert new == manifest and "another sim image" in reason
 
 
 def test_a_failed_download_falls_back_to_the_simple_process(tmp_path: Path) -> None:
@@ -174,6 +207,8 @@ def test_download_turned_off_compiles_the_fxfx_process(tmp_path: Path) -> None:
     prod, process, manifest = _setup(tmp_path)
     choice = _choose(tmp_path, prod, process, manifest, try_prebuilt=False)
     assert (choice.process, choice.prebuilt) == ("fxfx", False) and "turned off" in choice.reason
+    (prod / INIT).write_text("campaign: docker_test\n")  # e.g. an older checkout without the extra jets
+    assert _choose(tmp_path, prod, process, manifest, try_prebuilt=False).process == "custom"
     assert not (tmp_path / "cache").exists()
     assert _choose(tmp_path, prod, process, manifest, try_prebuilt=False, mode="simple").process == "simple"
 
