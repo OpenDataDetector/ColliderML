@@ -204,9 +204,9 @@ def _apply_runtime_overrides(
                 # -1 means "every event of the stage's input file"; the stages after
                 # digitisation rely on it (reco_tables refuses an event cap).
                 continue
-            if key == "events" and "events_factor" in cfg:
+            if key == "events" and ("events_factor" in cfg or "events_margin" in cfg):
                 # FxFx merging keeps about half of the MadGraph events.
-                value = value * _whole_number(cfg, "events_factor") + _whole_number(cfg, "events_margin")
+                value = value * _whole_number(cfg, "events_factor", 1) + _whole_number(cfg, "events_margin", 0)
             cfg[key] = value
 
         name = f"{stage['stage']}__{Path(stage['config_path']).name}"
@@ -220,9 +220,9 @@ def _apply_runtime_overrides(
     return new_manifest
 
 
-def _whole_number(cfg: Dict[str, object], key: str) -> int:
-    """``cfg[key]`` (0 if absent) as a non-negative whole number, as run_pipeline_docker.sh reads it."""
-    value = cfg.get(key, 0)
+def _whole_number(cfg: Dict[str, object], key: str, default: int) -> int:
+    """``cfg[key]`` (``default`` if absent) as a non-negative whole number, as run_pipeline_docker.sh reads it."""
+    value = cfg.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{key} must be a non-negative whole number, got {value!r}")
     return value
@@ -230,9 +230,7 @@ def _whole_number(cfg: Dict[str, object], key: str) -> int:
 
 def _check_hard_scatter_events(path: Path, needed: int) -> None:
     """Fail right after MadGraph if it showered fewer events than the run needs."""
-    if not path.is_file():
-        return  # another layout; the Pythia stage reports a missing file itself
-    found = count_hepmc_events(path)
+    found = count_hepmc_events(path) if path.is_file() else 0
     if found < needed:
         raise RuntimeError(
             f"MadGraph Generation wrote {found} showered events to {path}, fewer than the "

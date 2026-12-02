@@ -249,7 +249,8 @@ def test_too_few_showered_events_stop_the_run_after_madgraph(tmp_path: Path) -> 
     api_mod._check_hard_scatter_events(path, 2)
     with pytest.raises(RuntimeError, match="2 showered events"):
         api_mod._check_hard_scatter_events(path, 3)
-    api_mod._check_hard_scatter_events(tmp_path / "missing.hepmc.gz", 3)
+    with pytest.raises(RuntimeError, match="0 showered events"):
+        api_mod._check_hard_scatter_events(tmp_path / "missing.hepmc.gz", 3)
 
 
 def test_simulate_with_preset_applies_defaults(
@@ -671,6 +672,12 @@ class TestRuntimeOverrides:
         from colliderml.simulate.api import _apply_runtime_overrides
 
         (tmp_path / "mg.yaml").write_text(yaml.safe_dump({"events": 10, "events_factor": 2.5}))
+        (tmp_path / "margin.yaml").write_text(yaml.safe_dump({"events": 10, "events_margin": 7}))
+        new = _apply_runtime_overrides(
+            [{"stage": "madgraph_generation", "config_path": "margin.yaml"}],
+            prod_root=tmp_path, output_dir=tmp_path / "o1", run_id="0", events=3, pileup=0, seed=1,
+        )
+        assert yaml.safe_load(_host_path(tmp_path / "o1", new[0]["config_path"]).read_text())["events"] == 10
         with pytest.raises(ValueError, match="whole number"):
             _apply_runtime_overrides(
                 [{"stage": "madgraph_generation", "config_path": "mg.yaml"}],

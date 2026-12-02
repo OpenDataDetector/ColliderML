@@ -124,8 +124,8 @@ def test_links_in_the_output_tree_are_not_followed(tmp_path: Path) -> None:
     out = tmp_path / "out"
     out.mkdir()
     (out / "docker_test").symlink_to(elsewhere)
-    new, reason = _use(tmp_path, prod, process, manifest)
-    assert new == manifest and reason
+    with pytest.raises(mg_mod.UnsafeOutputError, match="not a plain directory"):
+        _use(tmp_path, prod, process, manifest)
     assert list(elsewhere.iterdir()) == []
 
     # a link at the file itself is replaced, not written through
@@ -139,6 +139,18 @@ def test_links_in_the_output_tree_are_not_followed(tmp_path: Path) -> None:
     placed = out2 / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz"
     assert not placed.is_symlink() and placed.read_bytes() == b"compiled process"
     assert victim.read_text() == "keep"
+
+
+def test_another_process_in_the_output_directory_is_left_alone(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    placed = tmp_path / "out" / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz"
+    placed.parent.mkdir(parents=True)
+    placed.write_bytes(b"compiled process")  # the same process, another copy
+    assert _use(tmp_path, prod, process, manifest)[1] is None
+    placed.write_bytes(b"a process built elsewhere")
+    with pytest.raises(mg_mod.UnsafeOutputError, match="another MadGraph process"):
+        _use(tmp_path, prod, process, manifest)
+    assert placed.read_bytes() == b"a process built elsewhere"
 
 
 def test_count_hepmc_events(tmp_path: Path) -> None:

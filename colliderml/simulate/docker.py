@@ -205,11 +205,20 @@ def _storage_options(options: Mapping[str, object]) -> List[str]:
     """``key=value`` storage options from the ``graphOptions`` of ``podman info``.
 
     ``podman info`` reports ``<driver>.mount_program`` as a mapping with the
-    ``Executable``, and list-valued options (additional image stores) as lists;
-    those become the executable path and one option per entry.
+    ``Executable``, and the additional image stores as a list under
+    ``<driver>.additionalImageStores`` (with the last one repeated under
+    ``<driver>.imagestore``); those become the executable path and one
+    ``<driver>.imagestore=`` option per store.
     """
     out: List[str] = []
+    stores = {k: v for k, v in options.items() if k.lower().endswith(".additionalimagestores")}
     for key, value in options.items():
+        driver = key.split(".", 1)[0]
+        if key in stores:
+            # reported as a list under this name; the option is one imagestore= per path
+            key = f"{driver}.imagestore"
+        elif key.lower() == f"{driver}.imagestore" and any(k.startswith(driver + ".") for k in stores):
+            continue  # the scalar repeats an entry of the list
         if isinstance(value, dict):
             value = value.get("Executable") or value.get("executable")
             values = [value] if value else []
@@ -271,11 +280,23 @@ def runtime_settings(runtime: str) -> RuntimeSettings:
     if name in ("podman", "podman-hpc") or "podman" in version_text.lower():
         # The configured store, without --root: its options are what a relocated
         # store has to be given explicitly.
-        try:
-            parsed = json.loads(_probe([runtime, "info", "--format", "json"]) or "{}")
-            info = parsed if isinstance(parsed, dict) else {}
-        except ValueError:
-            info = {}
+        def _info(extra: List[str]) -> Dict[str, object]:
+            try:
+                parsed = json.loads(_probe([runtime, *extra, "info", "--format", "json"]) or "{}")
+            except ValueError:
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+
+        info = _info([])
+        if not info and storage_dir and name != "podman-hpc":
+            # the configured store is not usable: read the host settings from the
+            # relocated one (its driver options are then the defaults)
+            root = Path(storage_dir).expanduser()
+            info = _info(["--root", str(root / "storage"), "--runroot", str(root / "run")])
+            if info:
+                print(f"warning: {runtime} info failed for the configured image store; "
+                      "its storage options are not passed to the one in "
+                      f"${CONTAINER_STORAGE_ENV}", file=sys.stderr)
     settings = detect_runtime_settings(
         runtime,
         version_text=version_text,
@@ -284,7 +305,8 @@ def runtime_settings(runtime: str) -> RuntimeSettings:
         selinux_enforcing=_selinux_enforcing(),
         storage_dir=storage_dir or None,
     )
-    _SETTINGS_CACHE[key] = settings
+    if info or not (name in ("podman", "podman-hpc") or "podman" in version_text.lower()):
+        _SETTINGS_CACHE[key] = settings  # a failed probe is tried again next time
     return settings
 
 

@@ -116,7 +116,8 @@ def test_structured_graph_options_become_valid_storage_options() -> None:
     options = {
         "overlay.mount_program": {"Executable": "/usr/bin/fuse-overlayfs", "Package": "fuse-overlayfs-1.13",
                                   "Version": "fuse-overlayfs: version 1.13"},
-        "overlay.imagestore": ["/opt/store-a", "/opt/store-b"],
+        "overlay.additionalImageStores": ["/opt/store-a", "/opt/store-b"],
+        "overlay.imagestore": "/opt/store-b",
         "overlay.force_mask": "",
         "overlay.skip_mount_home": False,
     }
@@ -128,6 +129,35 @@ def test_structured_graph_options_become_valid_storage_options() -> None:
         "--storage-opt", "overlay.skip_mount_home=false",
         "--storage-opt", "overlay.ignore_chown_errors=true",
     )
+
+
+@pytest.mark.real_probe
+def test_a_failed_probe_is_not_cached_and_falls_back_to_the_relocated_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    calls = []
+    answers = {"default": "", "relocated": json.dumps(_podman_info())}
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[-1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="podman version 5.8.5", stderr="")
+        out = answers["relocated"] if "--root" in cmd else answers["default"]
+        return subprocess.CompletedProcess(cmd, 0 if out else 125, stdout=out, stderr="")
+
+    monkeypatch.setattr(docker_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(docker_mod, "_SETTINGS_CACHE", {})
+    monkeypatch.setattr(docker_mod, "_tun_usable", lambda: True)
+    monkeypatch.setenv(docker_mod.CONTAINER_STORAGE_ENV, str(tmp_path / "s"))
+    settings = docker_mod.runtime_settings("podman")
+    assert "overlay.ignore_chown_errors=true" in settings.global_args
+    monkeypatch.delenv(docker_mod.CONTAINER_STORAGE_ENV)
+    answers["relocated"] = ""
+    docker_mod.runtime_settings("podman")
+    docker_mod.runtime_settings("podman")
+    assert sum(c[-3:] == ["info", "--format", "json"] for c in calls) == 4  # not cached when it failed
 
 
 def test_selinux_falls_back_to_the_host_when_info_is_missing() -> None:

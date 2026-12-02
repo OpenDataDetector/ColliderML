@@ -18,6 +18,7 @@ import hashlib
 import http.client
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import urllib.request
@@ -115,35 +116,74 @@ def download_process(process: MadGraphProcess, cache_dir: Path, *, quiet: bool =
     return target
 
 
-def _place(cached: Path, destination: Path, output_dir: Path) -> None:
+class UnsafeOutputError(RuntimeError):
+    """The output directory cannot take the compiled process safely."""
+
+
+def _place(cached: Path, destination: Path, output_dir: Path, sha256: str) -> None:
     """Put ``cached`` at ``destination`` without following links under ``output_dir``.
 
-    The directories between ``output_dir`` and ``destination`` are created
-    when missing and must not be symbolic links. The file is linked (or
-    copied) to a new name in the destination directory and renamed over
-    ``destination``, which replaces whatever is there, a link included,
-    without writing through it.
+    Each directory between ``output_dir`` and ``destination`` is opened
+    relative to its parent with ``O_NOFOLLOW``, so a symbolic link there is an
+    error and cannot redirect the write. The file is linked (or copied) to a
+    new name in the final directory and renamed over ``destination``; a link
+    at ``destination`` is replaced, not written through. A different
+    process already at ``destination`` (from another run in the same output
+    directory) is left alone and is an error.
+
+    Raises:
+        UnsafeOutputError: For a linked directory or another process in place.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
-    current = output_dir
-    for part in destination.relative_to(output_dir).parts[:-1]:
-        current = current / part
-        if current.is_symlink():
-            raise ValueError(f"{current} is a symbolic link")
-        current.mkdir(exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=destination.parent, prefix=".madgraph_process.", suffix=".tgz")
-    os.close(fd)
-    tmp = Path(tmp_name)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fds = [os.open(output_dir, flags)]
     try:
-        tmp.unlink()
+        for part in destination.relative_to(output_dir).parts[:-1]:
+            try:
+                os.mkdir(part, dir_fd=fds[-1])
+            except FileExistsError:
+                pass
+            try:
+                fds.append(os.open(part, flags, dir_fd=fds[-1]))
+            except OSError as exc:
+                raise UnsafeOutputError(
+                    f"{output_dir}: {part} is not a plain directory ({exc.strerror}); "
+                    "choose another output directory"
+                ) from exc
+        directory = fds[-1]
+        name = destination.name
         try:
-            os.link(cached, tmp)
-        except OSError:
-            shutil.copyfile(cached, tmp)
-        os.replace(tmp, destination)
+            existing = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None and not stat.S_ISLNK(existing.st_mode):
+            here = os.stat(cached)
+            if (existing.st_dev, existing.st_ino) == (here.st_dev, here.st_ino):
+                return
+            if existing.st_size == here.st_size and file_sha256(destination) == sha256:
+                return
+            raise UnsafeOutputError(
+                f"{destination} holds another MadGraph process (from another run in this "
+                "output directory); choose a new output directory"
+            )
+        tmp = f".madgraph_process.{os.getpid()}.{os.urandom(4).hex()}.tgz"
+        try:
+            try:
+                os.link(cached, tmp, dst_dir_fd=directory)
+            except OSError:
+                out_fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                                 0o644, dir_fd=directory)
+                with os.fdopen(out_fd, "wb") as out, open(cached, "rb") as src:
+                    shutil.copyfileobj(src, out, _BLOCK)
+            os.replace(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=directory)
+            except FileNotFoundError:
+                pass
     finally:
-        if tmp.exists() or tmp.is_symlink():
-            tmp.unlink()
+        for fd in fds:
+            os.close(fd)
 
 
 def _inputs_match(process: MadGraphProcess, prod_root: Path) -> Optional[str]:
@@ -200,7 +240,9 @@ def use_prebuilt_process(
     try:
         destination = process_destination(prod_root / process.init_config, output_dir)
         cached = download_process(process, cache_dir, quiet=quiet)
-        _place(cached, destination, output_dir)
+        _place(cached, destination, output_dir, process.sha256)
+    except UnsafeOutputError:
+        raise
     except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
         print(f"warning: could not use the compiled MadGraph process: {exc}", file=sys.stderr)
         return manifest, "the compiled process could not be downloaded or put in place"
@@ -215,6 +257,7 @@ def count_hepmc_events(path: Path) -> int:
 
 
 __all__ = [
+    "UnsafeOutputError",
     "count_hepmc_events",
     "download_process",
     "file_sha256",
