@@ -147,6 +147,9 @@ def _install_simulate_stubs(
             if stage.stage == "package_parquet":
                 cfg = {"run_size": 10, "chunk_size": 10}
             (cfg_dir / stage.config).write_text(_yaml.safe_dump(cfg))
+            if stage.stage in ("madgraph_init", "madgraph_generation"):
+                simple = dict(cfg, version="v1_simple")
+                (cfg_dir / stage.config.replace(".yaml", "_simple.yaml")).write_text(_yaml.safe_dump(simple))
             manifest.append(
                 {
                     "name": stage.name,
@@ -172,12 +175,12 @@ def _install_simulate_stubs(
     monkeypatch.setattr(api_mod, "pull_image", fake_pull_image)
     monkeypatch.setattr(api_mod, "clone_colliderml_production", fake_clone)
     monkeypatch.setattr(api_mod, "generate_stage_manifest", fake_generate_stage_manifest)
-    def fake_use_prebuilt_process(manifest: List[Dict[str, str]], **kwargs: Any):
+    def fake_choose_process(manifest: List[Dict[str, str]], **kwargs: Any):
         captured["prebuilt"] = kwargs
-        return manifest, None
+        return captured.get("choice")
 
     monkeypatch.setattr(api_mod, "run_pipeline", fake_run_pipeline)
-    monkeypatch.setattr(api_mod, "use_prebuilt_process", fake_use_prebuilt_process)
+    monkeypatch.setattr(api_mod, "choose_process", fake_choose_process)
     monkeypatch.setattr(api_mod, "runtime_settings", lambda rt: api_mod.RuntimeSettings())
     return captured
 
@@ -233,11 +236,108 @@ def test_simulate_passes_the_default_threads_and_the_prebuilt_switch(
     simulate(channel="ttbar", events=10, output_dir=tmp_path / "a", quiet=True)
     assert captured["prebuilt"]["channel"] == "ttbar"
     assert captured["prebuilt"]["output_dir"] == (tmp_path / "a").resolve()
+    assert captured["prebuilt"]["try_prebuilt"] is True and captured["prebuilt"]["mode"] == "auto"
     assert used["threads"] == 6
-    del captured["prebuilt"]
     simulate(channel="ttbar", events=10, output_dir=tmp_path / "b", quiet=True, prebuilt_madgraph=False, threads=3)
-    assert "prebuilt" not in captured
+    assert captured["prebuilt"]["try_prebuilt"] is False
     assert used["threads"] == 3
+
+
+def _metadata(result: SimulationResult) -> Dict[str, Any]:
+    import json
+
+    return json.loads(result.metadata_path.read_text())
+
+
+def test_fallback_to_the_simple_process_warns_and_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    import yaml
+
+    from colliderml.simulate.madgraph import MadGraphChoice
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    captured["choice"] = MadGraphChoice("simple", False, "the download from http://x failed (refused)")
+    result = simulate(preset="ttbar-pflow-quick", output_dir=tmp_path / "out", quiet=True)
+    err = capsys.readouterr().err
+    assert err.count("warning: the compiled FxFx ttbar MadGraph process cannot be used") == 1
+    assert "http://x failed" in err and "--madgraph-process compile" in err
+    stages = {m["stage"]: m for m in captured["run_pipeline"][0]["stage_manifest"]}
+    assert "madgraph_init" in stages  # the simple process is compiled in the run
+    for stage in ("madgraph_init", "madgraph_generation"):
+        path = tmp_path / "out" / stages[stage]["config_path"][len("/output/"):]
+        assert path.name.endswith("_simple.yaml")
+        assert yaml.safe_load(path.read_text())["version"] == "v1_simple"
+    assert (result.madgraph_process, result.madgraph_prebuilt) == ("simple", False)
+    assert "http://x" in result.madgraph_reason
+    meta = _metadata(result)
+    assert meta["madgraph"] == {"process": "simple", "prebuilt": False, "reason": result.madgraph_reason}
+    assert meta["channel"] == "ttbar" and meta["events"] == 10 and meta["sim_image"]
+
+
+def test_compile_opt_in_keeps_the_fxfx_configs_and_says_it_takes_hours(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from colliderml.simulate.madgraph import MadGraphChoice
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    captured["choice"] = MadGraphChoice("fxfx", False, "the run uses another sim image")
+    monkeypatch.setenv("COLLIDERML_MADGRAPH_PROCESS", "compile")
+    result = simulate(channel="ttbar", events=5, output_dir=tmp_path / "out", quiet=True)
+    assert captured["prebuilt"]["mode"] == "compile"
+    assert "This takes hours" in capsys.readouterr().err
+    configs = [m["config_path"] for m in captured["run_pipeline"][0]["stage_manifest"]]
+    assert configs[0].endswith("madgraph_init__madgraph_init_config.yaml")
+    assert (result.madgraph_process, result.madgraph_prebuilt) == ("fxfx", False)
+    assert _metadata(result)["madgraph"]["process"] == "fxfx"
+
+
+def test_prebuilt_process_is_placed_and_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                  capsys: pytest.CaptureFixture) -> None:
+    from colliderml.simulate.madgraph import MadGraphChoice
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    cached = tmp_path / ("a" * 64 + ".tgz")
+    cached.write_bytes(b"process")
+    dest = (tmp_path / "out").resolve() / "docker_test/ttbar/v1/madgraph_process.tgz"
+    captured["choice"] = MadGraphChoice("fxfx", True, None, cached, dest)
+    result = simulate(preset="ttbar-pflow-quick", output_dir=tmp_path / "out", quiet=True)
+    assert "warning" not in capsys.readouterr().err
+    assert dest.read_bytes() == b"process"
+    assert "madgraph_init" not in [m["stage"] for m in captured["run_pipeline"][0]["stage_manifest"]]
+    assert (result.madgraph_process, result.madgraph_prebuilt, result.madgraph_reason) == ("fxfx", True, None)
+    assert _metadata(result)["madgraph"] == {"process": "fxfx", "prebuilt": True, "reason": None}
+
+
+def test_a_channel_without_madgraph_records_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_simulate_stubs(monkeypatch, tmp_path)
+    result = simulate(channel="higgs_portal", events=3, output_dir=tmp_path / "out", quiet=True)
+    assert result.madgraph_process is None and _metadata(result)["madgraph"] is None
+
+
+def test_real_choice_falls_back_when_the_checkout_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from colliderml.simulate import madgraph as mg_mod
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    monkeypatch.setattr(api_mod, "choose_process", mg_mod.choose_process)
+    monkeypatch.setattr(api_mod, "default_cache_root", lambda: tmp_path / "cache")
+    result = simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
+    # the stub checkout is not the one the process was built from: nothing downloaded
+    assert result.madgraph_process == "simple" and "differs" in result.madgraph_reason
+    assert not (tmp_path / "cache").exists()
+    assert "cannot be used" in capsys.readouterr().err
+    assert captured["run_pipeline"][0]["stage_manifest"][0]["config_path"].endswith("_simple.yaml")
+
+
+def test_an_unknown_madgraph_process_is_refused_before_anything_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="madgraph_process must be one of"):
+        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", madgraph_process="fast")
+    assert not captured["pull_image"]
 
 
 def test_too_few_showered_events_stop_the_run_after_madgraph(tmp_path: Path) -> None:

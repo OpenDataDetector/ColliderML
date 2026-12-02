@@ -16,6 +16,7 @@ coordinates, prints progress, and wraps results in a user-friendly object.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -34,7 +35,16 @@ from colliderml.simulate.docker import (
     run_pipeline,
     runtime_settings,
 )
-from colliderml.simulate.madgraph import count_hepmc_events, use_prebuilt_process
+from colliderml.simulate.madgraph import (
+    ENV_MADGRAPH_URL,
+    SIMPLE,
+    choice_message,
+    choose_process,
+    count_hepmc_events,
+    place_prebuilt,
+    resolve_mode,
+    simple_manifest,
+)
 from colliderml.simulate.pipeline import generate_stage_manifest, get_channel_stages
 from colliderml.simulate.presets import Preset, resolve_preset
 
@@ -58,6 +68,13 @@ class SimulationResult:
             request identifier for later polling.
         particle_flow: Whether the run included particle flow and the final
             parquet tables.
+        madgraph_process: MadGraph process of the run: ``"fxfx"`` (NLO ttbar
+            with up to two extra jets, FxFx merged, as in the released
+            samples), ``"simple"`` (NLO ttbar without extra jets), or ``None``
+            for a channel without MadGraph.
+        madgraph_prebuilt: ``True`` when the compiled FxFx process was
+            downloaded instead of compiled in the run.
+        madgraph_reason: Why the compiled FxFx process was not used.
     """
 
     channel: str
@@ -68,6 +85,14 @@ class SimulationResult:
     stages: List[StageRun] = field(default_factory=list)
     remote_request_id: Optional[str] = None
     particle_flow: bool = False
+    madgraph_process: Optional[str] = None
+    madgraph_prebuilt: bool = False
+    madgraph_reason: Optional[str] = None
+
+    @property
+    def metadata_path(self) -> Path:
+        """``run_metadata.json`` of the run: versions, images and MadGraph process."""
+        return self.output_dir / OVERLAY_SUBDIR / self.run_dir.name / METADATA_NAME
 
     @property
     def parquet_dir(self) -> Path:
@@ -109,6 +134,10 @@ class SimulationResult:
 
 #: Where the per-run stage configs are written, inside the output directory.
 OVERLAY_SUBDIR = "configs"
+
+#: Provenance of a run, next to its stage configs (and in ``parquet/`` of a
+#: particle-flow run).
+METADATA_NAME = "run_metadata.json"
 
 _RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
@@ -239,6 +268,12 @@ def _check_hard_scatter_events(path: Path, needed: int) -> None:
         )
 
 
+def _library_version() -> str:
+    from colliderml import __version__
+
+    return __version__
+
+
 def _default_output_dir(channel: str, pileup: int, events: int) -> Path:
     """Compute a sensible default output directory if the caller didn't give one."""
     return (Path.cwd() / "colliderml_output" / f"{channel}_pu{pileup}_{events}evt").resolve()
@@ -333,6 +368,7 @@ def simulate(
     threads: Optional[int] = None,
     pandora_processes: Optional[int] = None,
     prebuilt_madgraph: bool = True,
+    madgraph_process: Optional[str] = None,
     remote: bool = False,
     run_id: str = "0",
     prod_root: Optional[Union[str, Path]] = None,
@@ -378,7 +414,16 @@ def simulate(
         prebuilt_madgraph: Download the MadGraph process compiled in the
             pinned sim image instead of running the MadGraph Init stage, where
             :file:`pipeline_config.yaml` lists one for the channel. ``False``
-            compiles it in the run.
+            skips the download and compiles the FxFx process in the run
+            (hours), unless ``madgraph_process="simple"``.
+        madgraph_process: What runs when the compiled FxFx ttbar process
+            cannot be used (download failure, size or sha256 mismatch,
+            another sim image, changed init config or build scripts).
+            ``"auto"``: the simple process, NLO ttbar without extra jets,
+            compiled in the run in about 5 minutes, with a warning.
+            ``"compile"``: the FxFx process, compiled in the run (hours).
+            ``"simple"``: always the simple process, without the download.
+            Defaults to ``$COLLIDERML_MADGRAPH_PROCESS``, else ``"auto"``.
         remote: If ``True``, submit the job to the SaaS backend instead of
             running locally. Requires ``pip install 'colliderml[remote]'``.
             The backend does not run particle flow yet.
@@ -397,8 +442,9 @@ def simulate(
     Raises:
         ValueError: If neither a preset nor explicit channel/events are
             supplied, if the requested channel is unknown, if a count is
-            out of range, or if ``remote=True`` is combined with particle
-            flow.
+            out of range, if ``madgraph_process`` is not one of ``"auto"``,
+            ``"compile"`` and ``"simple"``, or if ``remote=True`` is combined
+            with particle flow.
         FileExistsError: If the output directory already holds this run.
         ContainerRuntimeError: If ``remote=False`` and no container runtime
             is available locally.
@@ -424,6 +470,7 @@ def simulate(
         raise ValueError(f"`threads` must be at least 2, got {threads}.")
     if pandora_processes is not None and pandora_processes < 1:
         raise ValueError(f"`pandora_processes` must be at least 1, got {pandora_processes}.")
+    mg_mode = resolve_mode(madgraph_process)
 
     if remote:
         if use_particle_flow:
@@ -490,6 +537,27 @@ def simulate(
     manifest = generate_stage_manifest(
         resolved_channel, prod_root=prod, particle_flow=use_particle_flow
     )
+    # Before the per-run configs, which are written from the chosen process's configs.
+    choice = choose_process(
+        manifest,
+        mode=mg_mode,
+        try_prebuilt=prebuilt_madgraph,
+        channel=resolved_channel,
+        processes=pinned.madgraph_processes,
+        prod_root=prod,
+        output_dir=out_dir,
+        cache_dir=default_cache_root() / "madgraph",
+        sim_image=resolved_sim_image,
+        pinned_sim_image=load_pipeline_config(environ={}).sim_image,
+        url=os.environ.get(ENV_MADGRAPH_URL) or None,
+        quiet=quiet,
+    )
+    if choice is not None:
+        message = choice_message(choice)
+        if message:
+            print(message, file=sys.stderr, flush=True)
+        if choice.process == SIMPLE:
+            manifest = simple_manifest(manifest, prod)
     if threads is None:
         threads = default_threads(resolved_events)
     # Apply the caller's kwargs by writing per-run stage configs under
@@ -507,20 +575,25 @@ def simulate(
         pandora_processes=pandora_processes,
     )
     # After the per-run configs: writing them reserves the run in out_dir.
-    if prebuilt_madgraph:
-        manifest, compile_reason = use_prebuilt_process(
-            manifest,
-            channel=resolved_channel,
-            processes=pinned.madgraph_processes,
-            prod_root=prod,
-            output_dir=out_dir,
-            cache_dir=default_cache_root() / "madgraph",
-            sim_image=resolved_sim_image,
-            pinned_sim_image=load_pipeline_config(environ={}).sim_image,
-            quiet=quiet,
-        )
-        if compile_reason and not quiet:
-            print(f"Compiling the MadGraph process in this run: {compile_reason}.")
+    if choice is not None and choice.prebuilt:
+        manifest = place_prebuilt(manifest, choice, out_dir)
+    metadata = {
+        "colliderml_version": _library_version(),
+        "channel": resolved_channel,
+        "events": resolved_events,
+        "pileup": resolved_pileup,
+        "seed": seed,
+        "particle_flow": use_particle_flow,
+        "production_ref": pinned.production_ref if prod_root is None else None,
+        "production_checkout": str(prod),
+        "sim_image": resolved_sim_image,
+        "reco_image": resolved_reco_image if use_particle_flow else None,
+        "madgraph": choice.metadata() if choice is not None else None,
+    }
+    metadata_text = json.dumps(metadata, indent=2) + "\n"
+    metadata_file = out_dir / OVERLAY_SUBDIR / run_id / METADATA_NAME
+    metadata_file.parent.mkdir(parents=True, exist_ok=True)
+    metadata_file.write_text(metadata_text, encoding="utf-8")
     stage_ids = [stage["stage"] for stage in manifest]
     hard_scatter_dir = f"all/{run_id}" if run_id.isdigit() else run_id
 
@@ -567,9 +640,18 @@ def simulate(
         run_dir=run_dir,
         stages=list(stage_results),
         particle_flow=use_particle_flow,
+        madgraph_process=choice.process if choice is not None else None,
+        madgraph_prebuilt=bool(choice is not None and choice.prebuilt),
+        madgraph_reason=choice.reason if choice is not None else None,
     )
+    if use_particle_flow and result.parquet_dir.is_dir():
+        # the tables carry the provenance of the run that wrote them
+        (result.parquet_dir / METADATA_NAME).write_text(metadata_text, encoding="utf-8")
     if not quiet:
         print(f"Done. Output: {run_dir}")
+        if choice is not None:
+            how = "downloaded" if choice.prebuilt else "compiled in the run"
+            print(f"MadGraph process: {choice.process} ({how}); see {result.metadata_path}")
         if run_dir.exists():
             for fp in sorted(run_dir.glob("*")):
                 if fp.is_file():

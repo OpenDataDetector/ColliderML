@@ -23,6 +23,7 @@ colliderml.simulate(
     threads: int | None = None,
     pandora_processes: int | None = None,
     prebuilt_madgraph: bool = True,
+    madgraph_process: str | None = None,
     remote: bool = False,
     run_id: str = "0",
     prod_root: str | Path | None = None,
@@ -61,12 +62,22 @@ Runs the full pipeline for one (channel, events, pileup) configuration.
   thread the pinned sim image's Geant4 step writes every event twice);
   `pandora_processes` defaults to 1. One Pandora process uses about 2 GB
   without pile-up and about 6 GB at pile-up 200.
-- `prebuilt_madgraph`: when `True` (the default), downloads the ttbar
+- `prebuilt_madgraph`: when `True` (the default), downloads the FxFx ttbar
   MadGraph process compiled in the pinned sim image and skips the MadGraph
   Init stage. It applies only with the pinned sim image and the init config
-  and build scripts the process was built from; otherwise, or if the
-  download fails, the run compiles the process. `False` always compiles it,
-  which takes hours for the merged ttbar process.
+  and build scripts the process was built from. `False` skips the download
+  and compiles the FxFx process in the run, which takes hours (unless
+  `madgraph_process="simple"`).
+- `madgraph_process`: what runs when the compiled FxFx process cannot be
+  used (failed download, size or sha256 mismatch, another sim image, changed
+  init config or build scripts). `"auto"`: the simple process, `p p > t t~`
+  at NLO without extra jets, compiled in the run in about 5 minutes, with a
+  warning at the start of the run. `"compile"`: the FxFx process, compiled
+  in the run (hours). `"simple"`: always the simple process, without the
+  download. `None` (the default) reads `COLLIDERML_MADGRAPH_PROCESS`, else
+  `"auto"`. The simple process gives fewer tracks per event: about 46 in our
+  tests, 53 with the FxFx process. See
+  [The MadGraph process](../guide/simulation.md#the-madgraph-process).
 - `remote`: when `True`, submits to the SaaS backend instead of running
   locally. Requires `pip install "colliderml[remote]"` and a HuggingFace
   token; see [`colliderml.remote`](./remote.md).
@@ -84,14 +95,15 @@ Runs the full pipeline for one (channel, events, pileup) configuration.
 
 **Errors**
 
-- `ValueError`: neither preset nor channel supplied, unknown channel, or
+- `ValueError`: neither preset nor channel supplied, unknown channel,
+  unknown `madgraph_process` (it takes `"auto"`, `"compile"` or `"simple"`), or
   `remote=True` combined with particle flow.
 - `ContainerRuntimeError`: no container runtime available and
   `remote=False`.
 - `RuntimeError`: a pipeline stage exited non-zero.
 - `FileExistsError`: the run already exists in `output_dir`.
 - `FileNotFoundError`: the production checkout is missing a stage script
-  or config.
+  or config (for the simple process: `pipeline-v0.3.2` and older checkouts).
 
 **Example**
 
@@ -121,6 +133,9 @@ class SimulationResult:
     stages: list[StageRun]
     remote_request_id: str | None = None
     particle_flow: bool = False
+    madgraph_process: str | None = None
+    madgraph_prebuilt: bool = False
+    madgraph_reason: str | None = None
 ```
 
 | Field | Meaning |
@@ -133,11 +148,18 @@ class SimulationResult:
 | `stages` | One `StageRun(name, stage, returncode)` per executed stage. |
 | `remote_request_id` | Backend request ID (set only when `remote=True`). |
 | `particle_flow` | Whether particle flow and final tables were produced. |
+| `madgraph_process` | `"fxfx"` (NLO ttbar with up to two extra jets, FxFx merged, as in the released samples), `"simple"` (NLO ttbar without extra jets), or `None` for a channel without MadGraph. |
+| `madgraph_prebuilt` | `True` when the compiled FxFx process was downloaded instead of compiled in the run. |
+| `madgraph_reason` | Why the compiled FxFx process was not used; `None` when it was. |
 
 Properties and methods:
 
 - `parquet_dir`: `<output_dir>/parquet/`, final tables of a particle-flow
   run laid out as `{truth,reco}/<table>/*.parquet`.
+- `metadata_path`: `<output_dir>/configs/<run_id>/run_metadata.json`, with
+  the library version, channel, events, pile-up, seed, pipeline ref, images
+  and, under `madgraph`, the three MadGraph fields above. A particle-flow
+  run also writes it to `parquet_dir`.
 - `list_files()`: sorted `list[Path]` of every file under `run_dir`.
 - `tables()`: `dict[str, list[Path]]` of final parquet files by table name
   (`"pfos"`, `"tracks"`, ...); empty without particle flow.
@@ -194,12 +216,15 @@ print(cfg.production_ref, cfg.sim_image, cfg.reco_image)
 | `production_ref` | `COLLIDERML_PRODUCTION_REF` | `prod_root=` (your own checkout) |
 | `sim_image` | `COLLIDERML_SIM_IMAGE` | `image=` / `--image` |
 | `reco_image` | `COLLIDERML_RECO_IMAGE` | `reco_image=` / `--reco-image` |
+| MadGraph process mode | `COLLIDERML_MADGRAPH_PROCESS` | `madgraph_process=` / `--madgraph-process` |
+| Download location of the compiled process | `COLLIDERML_MADGRAPH_URL` (for example a `file://` URL) | |
 
 The same file lists, under `madgraph_processes`, the MadGraph processes
 compiled in the pinned sim image: a download URL, the sha256 of the file,
 and the init config it was built from with that file's sha256. The file is
 kept in `<cache>/simulate/madgraph/<sha256>.tgz`. `cfg.madgraph_processes`
-holds them as `MadGraphProcess` entries.
+holds them as `MadGraphProcess` entries. A file from `COLLIDERML_MADGRAPH_URL`
+is checked against the same size and sha256.
 
 ## Auto-cloning the production repo
 

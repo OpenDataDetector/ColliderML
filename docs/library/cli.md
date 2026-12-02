@@ -66,7 +66,8 @@ Options:
 | `--reco-image <tag>` | Override the reco image (calorimeter digitisation and Pandora). Only used with particle flow. |
 | `--particle-flow` / `--no-particle-flow` | Continue after tracking with particle flow and write the final parquet tables. Defaults to the preset's setting. |
 | `--threads <N>` | Threads for Geant4 and ACTS, 2 or more. Default: the available CPUs, at most 8 and at most one per event. |
-| `--build-madgraph` | Compile the MadGraph process in the run instead of downloading the copy compiled in the pinned sim image. |
+| `--build-madgraph` | Compile the FxFx ttbar MadGraph process in the run (hours) instead of downloading the copy compiled in the pinned sim image. |
+| `--madgraph-process <mode>` | What runs when the compiled FxFx ttbar process cannot be used: `auto` (default) the simple process, NLO ttbar without extra jets, compiled in about 5 minutes, with a warning; `compile` the FxFx process, compiled in the run (hours); `simple` always the simple process. Default: `$COLLIDERML_MADGRAPH_PROCESS`, else `auto`. See [The MadGraph process](../guide/simulation.md#the-madgraph-process). |
 | `--pandora-processes <N>` | Concurrent Pandora processes. Default: 1. One needs about 2 GB without pile-up, about 6 GB at pile-up 200. |
 | `--local` / `--remote` | Mutually exclusive; default is local if a runtime is available. |
 | `--run-id <name>` | Subdirectory under `runs/`. Default: `0`, which particle-flow runs must keep. |

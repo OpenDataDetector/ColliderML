@@ -51,7 +51,8 @@ pip install "colliderml[sim]"
 
 Particle flow needs `colliderml` 0.5.0 or later: `colliderml list-presets`
 must show `ttbar-pflow-quick`. The download of the compiled MadGraph process
-and the Podman settings below need 0.5.1.
+and the Podman settings below need 0.5.1, the choice of
+[MadGraph process](#the-madgraph-process) and `run_metadata.json` need 0.5.2.
 
 ## Run the full chain
 
@@ -82,6 +83,7 @@ Running ttbar pipeline (10 events, pileup=0, particle flow) ...
   [8/8] Parquet Packaging ...
   [8/8] Parquet Packaging: done
 Done. Output: /path/to/ttbar_pflow/runs/0
+MadGraph process: fxfx (downloaded); see /path/to/ttbar_pflow/configs/0/run_metadata.json
   digi_provenance.json (0.0 MB)
   edm4hep.root (41.9 MB)
   ...
@@ -121,17 +123,76 @@ reconstruction image.
    library is pinned to.
 4. For ttbar, the MadGraph process compiled in the pinned sim image (382 MB)
    is downloaded into the same cache and checked against its sha256. The
-   MadGraph Init stage, which compiles it, is then skipped.
+   MadGraph Init stage, which compiles it, is then skipped. If the download
+   fails, see [The MadGraph process](#the-madgraph-process).
 5. The Geant4 physics data (about 2 GB) is downloaded into the same cache.
 6. The stages run, and a `SimulationResult` with the output paths is returned.
 
 Steps 2 to 5 happen once; later runs start with the stages.
 
-The compiled process is used only with the pinned sim image and the pinned
-pipeline code. With another image (`--image`), a changed MadGraph config, or
-when the download fails, the run compiles the process itself; for the
-merged ttbar process that takes hours. `--build-madgraph`
-(`prebuilt_madgraph=False`) compiles it in any case.
+## The MadGraph process
+
+The ttbar events come from one of two MadGraph processes:
+
+| Process | Generator settings | Compiling it |
+| :-- | :-- | :-- |
+| `fxfx` | `p p > t t~` with up to two extra jets at NLO, FxFx merged, as in the released samples | Hours (13 h for one of the released campaigns). The library downloads a compiled copy instead |
+| `simple` | `p p > t t~` at NLO without extra jets, the ttbar process of 0.5.0 | About 5 minutes, in the run |
+
+The compiled `fxfx` process cannot be used when the download fails, when the
+file has another size or sha256 than the pinned one, with another sim image
+(`--image`), or with pipeline code whose MadGraph init config or build
+scripts differ from the ones it was built with. What happens then depends on
+`madgraph_process=` in Python, `--madgraph-process` on the command line, or
+the environment variable `COLLIDERML_MADGRAPH_PROCESS`:
+
+| Value | Compiled process usable | Not usable |
+| :-- | :-- | :-- |
+| `auto` (default) | `fxfx`, downloaded | `simple`, with a warning |
+| `compile` | `fxfx`, downloaded | `fxfx`, compiled in the run (hours) |
+| `simple` | `simple`, nothing downloaded | `simple` |
+
+With `auto`, the run prints the warning once, before the first stage:
+
+```
+warning: the compiled FxFx ttbar MadGraph process cannot be used: the download from https://github.com/... failed (<urlopen error [Errno 111] Connection refused>).
+  This run uses the simple process instead: p p > t t~ at NLO without extra jets,
+  compiled in the run (about 5 minutes). Its events have fewer tracks: about 46 per
+  event against 53 with the FxFx process in our tests, and 62 in the released samples.
+  To compile the FxFx process instead (hours), use madgraph_process="compile",
+  --madgraph-process compile or COLLIDERML_MADGRAPH_PROCESS=compile.
+```
+
+For comparisons with the released data, use the `fxfx` process.
+`--build-madgraph` (`prebuilt_madgraph=False`) skips the download and
+compiles the `fxfx` process.
+
+The process a run used is in `result.madgraph_process`, `"fxfx"` or
+`"simple"`. `result.madgraph_prebuilt` says whether it was downloaded, and
+`result.madgraph_reason` why the download was not used. The same fields are
+under `madgraph` in `run_metadata.json`, next to the stage configs in
+`configs/0/` and, for a particle-flow run, next to the tables in `parquet/`.
+
+### Behind a firewall or offline
+
+The compiled process comes from a GitHub release asset: one HTTPS request to
+`github.com`, redirected to a GitHub download host. Where that is blocked,
+download the file on another machine. Its URL is in the library:
+
+```bash
+python -c "from colliderml.simulate import load_pipeline_config as c; print(c().madgraph_processes['ttbar'].url)"
+```
+
+Copy it to the machine and point the run at it:
+
+```bash
+export COLLIDERML_MADGRAPH_URL=file:///path/to/madgraph_process_docker_test_ttbar_v1_fxfx_sw-pr8.tgz
+colliderml simulate --preset ttbar-pflow-quick --output ./ttbar_pflow
+```
+
+The file is checked against the pinned size and sha256 and copied into the
+cache, so later runs need neither the variable nor the file. The first run
+also downloads the images, the pipeline code and the Geant4 data.
 
 ## How long it takes
 
@@ -202,16 +263,17 @@ ttbar_pflow/
 │   │   ├── particles/            # every particle of the event (generator and Geant4)
 │   │   ├── generator_particles/  # generator history of the hard scatter
 │   │   └── tracker_simhits/      # Geant4 tracker hits
-│   └── reco/
-│       ├── tracker_hits/         # digitised tracker clusters
-│       ├── tracks/               # ACTS tracks (CKF, ambiguity-resolved)
-│       ├── truth_tracks/         # tracks fitted on truth-assigned hits
-│       ├── vertices/             # primary vertices (AMVF)
-│       ├── calo_cells/           # digitised calorimeter cells
-│       ├── calo_clusters/        # Pandora clusters
-│       └── pfos/                 # Pandora particle-flow objects
+│   ├── reco/
+│   │   ├── tracker_hits/         # digitised tracker clusters
+│   │   ├── tracks/               # ACTS tracks (CKF, ambiguity-resolved)
+│   │   ├── truth_tracks/         # tracks fitted on truth-assigned hits
+│   │   ├── vertices/             # primary vertices (AMVF)
+│   │   ├── calo_cells/           # digitised calorimeter cells
+│   │   ├── calo_clusters/        # Pandora clusters
+│   │   └── pfos/                 # Pandora particle-flow objects
+│   └── run_metadata.json         # versions, images and MadGraph process of the run
 ├── runs/0/                       # intermediate files of every stage (HepMC, EDM4hep, ROOT)
-├── configs/0/                    # the stage configs this run used
+├── configs/0/                    # the stage configs this run used, and run_metadata.json
 ├── docker_test/                  # the compiled MadGraph process
 └── pipeline_timing.csv
 ```
@@ -467,8 +529,8 @@ the released data, keep the pinned versions.
 | Limitation | What it means for you |
 | :-- | :-- |
 | No vertex-to-track links with the public sim image | `reco/vertices` has the vertex positions, covariances and track counts. The columns `track_ids`, `track_weights`, `truth_interaction` and `truth_interaction_dz` need an ACTS writer that the public image does not have yet |
-| The ttbar process compiles for hours without the download | Since 0.5.1 the ttbar generator has the settings of the released samples (up to two extra jets, FxFx merged). The download of the compiled process replaces the compilation only with the pinned sim image and pipeline code |
-| MadGraph generates four times the events, plus ten | The FxFx merging keeps about half of them. If fewer than the requested number are kept, the run stops after MadGraph Generation; run again with another seed |
+| The released ttbar settings need the download | Since 0.5.1 the ttbar generator has the settings of the released samples (up to two extra jets, FxFx merged). Compiling that process takes hours, so without the download the run uses the simple process (0.5.2), or compiles with `--madgraph-process compile`. See [The MadGraph process](#the-madgraph-process) |
+| MadGraph generates four times the events, plus ten | With the `fxfx` process the merging keeps about half of them. If fewer than the requested number are kept, the run stops after MadGraph Generation; run again with another seed |
 | Fewer objects per event than the released-format sample | Our ten events have 53 tracks and 234 particle-flow objects per event, against 62 and 268 in the released-format sample (0.5.0, without extra jets: 46 and 213). Ten events are too few to say where the rest of the difference comes from |
 | Not tested under HTCondor | We have run the chain on Perlmutter with `podman-hpc` and on lxplus with rootless Podman. We have not run it on a batch service |
 | x86-64 only | There are no ARM builds of either image |
@@ -489,7 +551,7 @@ the released data, keep the pinned versions.
 | `... already holds a run` | `simulate()` does not write into an output directory that has results in it. Choose a new `output_dir` |
 | `Permission denied` for `/workspace/...`, `lchown ... invalid argument`, or `pasta failed ... /dev/net/tun` | Podman errors that the options in [Podman settings](#podman-settings) avoid. Check that the run printed them, and that `pip show colliderml` reports 0.5.1 or later |
 | `MadGraph Generation wrote N showered events ..., fewer than ...` | The merging kept fewer events than the run needs. Run again with another `seed` |
-| `could not use the compiled MadGraph process` | The download failed; the run compiles the process, which takes hours. Check the network and run again in a new output directory |
+| `the compiled FxFx ttbar MadGraph process cannot be used` | The run goes on with the simple process. For the released settings, check the network (or see [Behind a firewall or offline](#behind-a-firewall-or-offline)) and run again in a new output directory, or use `--madgraph-process compile` |
 
 If a stage fails, send us the stage name, its error output and
 `<output>/pipeline_timing.csv` if it exists.

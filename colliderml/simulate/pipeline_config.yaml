@@ -12,7 +12,7 @@
 production_repo: "https://github.com/OpenDataDetector/ColliderML-Production.git"
 
 # Git tag (or branch, or commit) of that repository.
-production_ref: "pipeline-v0.3.2"
+production_ref: "pipeline-v0.3.3"
 
 # Generation, Geant4, ACTS digitisation and tracking, truth tables, packaging.
 # This is the sw:pr-8 build, pinned by digest.
@@ -26,9 +26,10 @@ reco_image: "ghcr.io/opendatadetector/colliderml-reco@sha256:8ff91c13f21353ff04e
 # MadGraph processes compiled in sim_image, downloaded instead of running the
 # MadGraph Init stage (hours for the merged ttbar process). Used only with the
 # sim_image above and a production checkout whose init config and build scripts
-# have the checksums below; otherwise, or if the download fails, the run
-# compiles the process. The file is checked against size and sha256 and kept in
-# the cache directory.
+# have the checksums below. Otherwise, or if the download fails, the run uses the
+# simple process (NLO ttbar without extra jets, compiled in the run), or with
+# madgraph_process="compile" compiles this one. The file is checked against size
+# and sha256 and kept in the cache directory.
 madgraph_processes:
   ttbar:
     # p p > t t~ + 0, 1, 2 jets at NLO, FxFx merged (the released samples' settings),

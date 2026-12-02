@@ -142,6 +142,7 @@ def _cmd_simulate(args: argparse.Namespace) -> int:
             threads=args.threads,
             pandora_processes=args.pandora_processes,
             prebuilt_madgraph=not args.build_madgraph,
+            madgraph_process=args.madgraph_process,
             remote=use_remote,
             run_id=args.run_id,
             runtime=args.runtime,
@@ -335,8 +336,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_sim.add_argument(
         "--build-madgraph",
         action="store_true",
-        help="Compile the MadGraph process in the run instead of downloading the one "
-        "compiled in the pinned sim image.",
+        help="Compile the FxFx ttbar MadGraph process in the run (hours) instead of "
+        "downloading the one compiled in the pinned sim image.",
+    )
+    p_sim.add_argument(
+        "--madgraph-process",
+        choices=["auto", "compile", "simple"],
+        default=None,
+        help="What runs when the compiled FxFx ttbar process cannot be used: 'auto' (the "
+        "default) the simple process, NLO ttbar without extra jets (about 5 min to compile); "
+        "'compile' the FxFx process, compiled in the run (hours); 'simple' always the simple "
+        "process. Default: $COLLIDERML_MADGRAPH_PROCESS, else 'auto'.",
     )
     p_sim.add_argument(
         "--pandora-processes",

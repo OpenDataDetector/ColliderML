@@ -40,29 +40,45 @@ def _setup(tmp_path: Path, payload: bytes = b"compiled process") -> tuple:
     return prod, process, manifest
 
 
-def _use(tmp_path: Path, prod: Path, process: MadGraphProcess, manifest, **kw):
-    args = dict(channel="ttbar", processes={"ttbar": process}, prod_root=prod, output_dir=tmp_path / "out",
-                cache_dir=tmp_path / "cache", sim_image="sim@1", pinned_sim_image="sim@1", quiet=True)
+def _choose(tmp_path: Path, prod: Path, process: MadGraphProcess, manifest, **kw):
+    args = dict(mode="auto", try_prebuilt=True, channel="ttbar", processes={"ttbar": process}, prod_root=prod,
+                output_dir=tmp_path / "out", cache_dir=tmp_path / "cache", sim_image="sim@1",
+                pinned_sim_image="sim@1", quiet=True)
     args.update(kw)
-    return mg_mod.use_prebuilt_process(manifest, **args)
+    return mg_mod.choose_process(manifest, **args)
+
+
+def _use(tmp_path: Path, prod: Path, process: MadGraphProcess, manifest, **kw):
+    """Choose, and place the process if it is the prebuilt one: (manifest, choice)."""
+    choice = _choose(tmp_path, prod, process, manifest, **kw)
+    if choice.prebuilt:
+        return mg_mod.place_prebuilt(manifest, choice, kw.get("output_dir", tmp_path / "out")), choice
+    return manifest, choice
 
 
 def test_compiled_process_replaces_the_init_stage(tmp_path: Path) -> None:
     prod, process, manifest = _setup(tmp_path)
-    new, reason = _use(tmp_path, prod, process, manifest)
-    assert reason is None
+    new, choice = _use(tmp_path, prod, process, manifest)
+    assert (choice.process, choice.prebuilt, choice.reason) == ("fxfx", True, None)
+    assert mg_mod.choice_message(choice) is None
     assert [m["stage"] for m in new] == ["madgraph_generation"]
     placed = tmp_path / "out" / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz"
     assert placed.read_bytes() == b"compiled process"
     assert (tmp_path / "cache" / f"{process.sha256}.tgz").is_file()
     # second run: from the cache, even with the source gone
     (tmp_path / "published.tgz").unlink()
-    new, reason = _use(tmp_path, prod, process, manifest, output_dir=tmp_path / "out2")
-    assert reason is None and len(new) == 1
+    new, choice = _use(tmp_path, prod, process, manifest, output_dir=tmp_path / "out2")
+    assert choice.prebuilt and len(new) == 1
+
+
+def test_nothing_is_written_to_the_output_directory_before_placing(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    choice = _choose(tmp_path, prod, process, manifest)
+    assert choice.prebuilt and not (tmp_path / "out").exists()
 
 
 @pytest.mark.parametrize("change", ["image", "config", "builder", "channel"])
-def test_init_stage_stays_when_the_process_does_not_apply(tmp_path: Path, change: str) -> None:
+def test_a_mismatch_falls_back_to_the_simple_process(tmp_path: Path, change: str) -> None:
     prod, process, manifest = _setup(tmp_path)
     kw = {}
     if change == "image":
@@ -73,25 +89,54 @@ def test_init_stage_stays_when_the_process_does_not_apply(tmp_path: Path, change
         (prod / "scripts/simulation/madgraph_init.py").write_text("# changed builder\n")
     else:
         kw["processes"] = {}
-    new, reason = _use(tmp_path, prod, process, manifest, **kw)
-    assert new == manifest and reason
+    choice = _choose(tmp_path, prod, process, manifest, **kw)
+    assert choice.process == "simple" and not choice.prebuilt and choice.reason
     assert not (tmp_path / "cache").exists()
+    message = mg_mod.choice_message(choice)
+    assert message.startswith("warning:") and choice.reason in message
+    assert "46" in message and "53" in message and "62" in message and "compile" in message
+    # with the opt-in, the FxFx process is compiled instead
+    choice = _choose(tmp_path, prod, process, manifest, mode="compile", **kw)
+    assert (choice.process, choice.prebuilt) == ("fxfx", False) and choice.reason
+    assert "hours" in mg_mod.choice_message(choice)
 
 
-def test_a_corrupt_download_falls_back_to_compiling(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+def test_a_failed_download_falls_back_to_the_simple_process(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    unreachable = "http://127.0.0.1:9/madgraph_process.tgz"
+    choice = _choose(tmp_path, prod, process, manifest, url=unreachable)
+    assert choice.process == "simple" and not choice.prebuilt
+    assert unreachable in choice.reason and "failed" in choice.reason
+    assert list((tmp_path / "cache").iterdir()) == []
+    assert not (tmp_path / "out").exists()
+    choice = _choose(tmp_path, prod, process, manifest, url=unreachable, mode="compile")
+    assert (choice.process, choice.prebuilt) == ("fxfx", False)
+
+
+def test_another_url_is_still_checked_against_the_pinned_checksum(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    mirror = tmp_path / "mirror.tgz"
+    mirror.write_bytes(b"compiled process")
+    assert _choose(tmp_path, prod, process, manifest, url=mirror.as_uri()).prebuilt
+    other = tmp_path / "other.tgz"
+    other.write_bytes(b"compiled procesX")
+    choice = _choose(tmp_path, prod, process, manifest, url=other.as_uri(), cache_dir=tmp_path / "cache2")
+    assert choice.process == "simple" and "expected" in choice.reason
+
+
+def test_a_corrupt_download_falls_back(tmp_path: Path) -> None:
     prod, process, manifest = _setup(tmp_path)
     (tmp_path / "published.tgz").write_bytes(b"truncated")
-    new, reason = _use(tmp_path, prod, process, manifest)
-    assert new == manifest and "could not be downloaded" in reason
-    assert "expected" in capsys.readouterr().err
+    choice = _choose(tmp_path, prod, process, manifest)
+    assert choice.process == "simple" and "expected" in choice.reason
     assert list((tmp_path / "cache").iterdir()) == []
 
 
 def test_a_download_larger_than_pinned_stops(tmp_path: Path) -> None:
     prod, process, manifest = _setup(tmp_path)
     (tmp_path / "published.tgz").write_bytes(b"compiled process" + b"x" * (3 << 20))
-    new, reason = _use(tmp_path, prod, process, manifest)
-    assert new == manifest and reason
+    choice = _choose(tmp_path, prod, process, manifest)
+    assert choice.process == "simple" and "larger" in choice.reason
     assert list((tmp_path / "cache").iterdir()) == []
 
 
@@ -112,9 +157,55 @@ def test_a_broken_transfer_falls_back_and_leaves_no_partial_file(
 
     prod, process, manifest = _setup(tmp_path)
     monkeypatch.setattr(mg_mod.urllib.request, "urlopen", lambda url, timeout: Broken())
-    new, reason = _use(tmp_path, prod, process, manifest)
-    assert new == manifest and reason
+    choice = _choose(tmp_path, prod, process, manifest)
+    assert choice.process == "simple" and choice.reason
     assert list((tmp_path / "cache").iterdir()) == []
+
+
+def test_forced_simple_process_does_not_download(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    choice = _choose(tmp_path, prod, process, manifest, mode="simple")
+    assert (choice.process, choice.prebuilt) == ("simple", False)
+    assert mg_mod.choice_message(choice) is None
+    assert not (tmp_path / "cache").exists()
+
+
+def test_download_turned_off_compiles_the_fxfx_process(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    choice = _choose(tmp_path, prod, process, manifest, try_prebuilt=False)
+    assert (choice.process, choice.prebuilt) == ("fxfx", False) and "turned off" in choice.reason
+    assert not (tmp_path / "cache").exists()
+    assert _choose(tmp_path, prod, process, manifest, try_prebuilt=False, mode="simple").process == "simple"
+
+
+def test_simple_manifest_points_the_madgraph_stages_at_the_simple_configs(tmp_path: Path) -> None:
+    manifest = [
+        {"stage": "madgraph_init", "config_path": "c/ttbar/madgraph_init_config.yaml"},
+        {"stage": "madgraph_generation", "config_path": "c/ttbar/madgraph_generation_config.yaml"},
+        {"stage": "pythia_generation", "config_path": "c/ttbar/pythia_config.yaml"},
+    ]
+    with pytest.raises(FileNotFoundError, match="madgraph_process='compile'"):
+        mg_mod.simple_manifest(manifest, tmp_path)
+    (tmp_path / "c/ttbar").mkdir(parents=True)
+    for name in ("madgraph_init_config_simple.yaml", "madgraph_generation_config_simple.yaml"):
+        (tmp_path / "c/ttbar" / name).write_text("version: v1_simple\n")
+    new = mg_mod.simple_manifest(manifest, tmp_path)
+    assert [m["config_path"] for m in new] == [
+        "c/ttbar/madgraph_init_config_simple.yaml",
+        "c/ttbar/madgraph_generation_config_simple.yaml",
+        "c/ttbar/pythia_config.yaml",
+    ]
+    assert manifest[0]["config_path"].endswith("madgraph_init_config.yaml")
+
+
+def test_resolve_mode() -> None:
+    assert mg_mod.resolve_mode(None, environ={}) == "auto"
+    assert mg_mod.resolve_mode(None, environ={"COLLIDERML_MADGRAPH_PROCESS": "Compile"}) == "compile"
+    assert mg_mod.resolve_mode("simple", environ={"COLLIDERML_MADGRAPH_PROCESS": "compile"}) == "simple"
+    with pytest.raises(ValueError, match="madgraph_process must be one of"):
+        mg_mod.resolve_mode("fast", environ={})
+    with pytest.raises(ValueError, match="COLLIDERML_MADGRAPH_PROCESS must be one of"):
+        mg_mod.resolve_mode(None, environ={"COLLIDERML_MADGRAPH_PROCESS": "yes"})
 
 
 def test_links_in_the_output_tree_are_not_followed(tmp_path: Path) -> None:
@@ -134,8 +225,8 @@ def test_links_in_the_output_tree_are_not_followed(tmp_path: Path) -> None:
     victim = tmp_path / "victim.txt"
     victim.write_text("keep")
     (out2 / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz").symlink_to(victim)
-    new, reason = _use(tmp_path, prod, process, manifest, output_dir=out2)
-    assert reason is None
+    new, choice = _use(tmp_path, prod, process, manifest, output_dir=out2)
+    assert choice.prebuilt
     placed = out2 / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz"
     assert not placed.is_symlink() and placed.read_bytes() == b"compiled process"
     assert victim.read_text() == "keep"
@@ -146,7 +237,7 @@ def test_another_process_in_the_output_directory_is_left_alone(tmp_path: Path) -
     placed = tmp_path / "out" / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz"
     placed.parent.mkdir(parents=True)
     placed.write_bytes(b"compiled process")  # the same process, another copy
-    assert _use(tmp_path, prod, process, manifest)[1] is None
+    assert _use(tmp_path, prod, process, manifest)[1].prebuilt
     placed.write_bytes(b"a process built elsewhere")
     with pytest.raises(mg_mod.UnsafeOutputError, match="another MadGraph process"):
         _use(tmp_path, prod, process, manifest)
@@ -164,9 +255,10 @@ def test_count_hepmc_events(tmp_path: Path) -> None:
 
 def test_channel_without_init_stage_is_untouched(tmp_path: Path) -> None:
     manifest = [{"stage": "pythia_generation", "config_path": "p.yaml"}]
-    assert mg_mod.use_prebuilt_process(
-        manifest, channel="higgs_portal", processes={}, prod_root=tmp_path, output_dir=tmp_path,
-        cache_dir=tmp_path, sim_image="a", pinned_sim_image="a") == (manifest, None)
+    for mode in ("auto", "compile", "simple"):
+        assert mg_mod.choose_process(
+            manifest, mode=mode, try_prebuilt=True, channel="higgs_portal", processes={}, prod_root=tmp_path,
+            output_dir=tmp_path, cache_dir=tmp_path, sim_image="a", pinned_sim_image="a") is None
 
 
 def test_pinned_config_lists_a_ttbar_process_built_in_the_pinned_image() -> None:
