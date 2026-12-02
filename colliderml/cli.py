@@ -141,6 +141,7 @@ def _cmd_simulate(args: argparse.Namespace) -> int:
             particle_flow=args.particle_flow,
             threads=args.threads,
             pandora_processes=args.pandora_processes,
+            prebuilt_madgraph=not args.build_madgraph,
             remote=use_remote,
             run_id=args.run_id,
             runtime=args.runtime,
@@ -325,7 +326,17 @@ def build_parser() -> argparse.ArgumentParser:
         "parquet tables. Defaults to the preset's setting (off without a preset).",
     )
     p_sim.add_argument(
-        "--threads", type=int, default=None, help="Threads for Geant4 and ACTS, 2 or more (default: 2)."
+        "--threads",
+        type=int,
+        default=None,
+        help="Threads for Geant4 and ACTS, 2 or more (default: the available CPUs, at most 8 "
+        "and at most one per event).",
+    )
+    p_sim.add_argument(
+        "--build-madgraph",
+        action="store_true",
+        help="Compile the MadGraph process in the run instead of downloading the one "
+        "compiled in the pinned sim image.",
     )
     p_sim.add_argument(
         "--pandora-processes",

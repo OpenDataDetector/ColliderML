@@ -16,19 +16,26 @@ coordinates, prints progress, and wraps results in a user-friendly object.
 
 from __future__ import annotations
 
+import math
+import os
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
 from colliderml.simulate.config import load_pipeline_config
 from colliderml.simulate.docker import (
+    RuntimeSettings,
     StageRun,
     check_runtime_available,
     clone_colliderml_production,
+    default_cache_root,
     pull_image,
     run_pipeline,
+    runtime_settings,
 )
+from colliderml.simulate.madgraph import use_prebuilt_process
 from colliderml.simulate.pipeline import generate_stage_manifest, get_channel_stages
 from colliderml.simulate.presets import Preset, resolve_preset
 
@@ -106,6 +113,24 @@ OVERLAY_SUBDIR = "configs"
 
 _RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
+#: Upper limit of the default thread count (:func:`default_threads`).
+MAX_DEFAULT_THREADS = 8
+
+
+def default_threads(events: int) -> int:
+    """Thread count for Geant4 and ACTS when the caller gives none.
+
+    The CPUs this process may use, at most :data:`MAX_DEFAULT_THREADS` (a
+    shared login node such as lxplus has 16) and at most one per event (both
+    stages run events in parallel), and at least 2 (with one thread the
+    ddsim of the pinned sim image writes every event twice).
+    """
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 2
+    return max(2, min(cpus, MAX_DEFAULT_THREADS, events))
+
 
 def _apply_runtime_overrides(
     manifest: list,
@@ -135,7 +160,9 @@ def _apply_runtime_overrides(
          paths of those files (``/output/configs/...``).
 
     Keys: ``events`` (left alone where the config says ``-1``, "all events of
-    the input file"), ``pileup``, ``seed``, ``threads``, ``processes`` (the
+    the input file"; a config with ``events_factor`` gets
+    ``ceil(events * events_factor) + events_margin``, for a generator whose
+    merging step drops part of the events), ``pileup``, ``seed``, ``threads``, ``processes`` (the
     Pandora stage's process count), ``run_size`` and ``chunk_size`` (packaging;
     both set to ``events``, because the one run holds all events and they go
     into one file per table) and ``hard_scatter_file`` (where the MadGraph
@@ -178,6 +205,9 @@ def _apply_runtime_overrides(
                 # -1 means "every event of the stage's input file"; the stages after
                 # digitisation rely on it (reco_tables refuses an event cap).
                 continue
+            if key == "events" and "events_factor" in cfg:
+                # FxFx merging keeps about half of the MadGraph events.
+                value = int(math.ceil(value * float(cfg["events_factor"]))) + int(cfg.get("events_margin", 0))
             cfg[key] = value
 
         name = f"{stage['stage']}__{Path(stage['config_path']).name}"
@@ -284,6 +314,7 @@ def simulate(
     particle_flow: Optional[bool] = None,
     threads: Optional[int] = None,
     pandora_processes: Optional[int] = None,
+    prebuilt_madgraph: bool = True,
     remote: bool = False,
     run_id: str = "0",
     prod_root: Optional[Union[str, Path]] = None,
@@ -320,11 +351,16 @@ def simulate(
             ``particle_flow=True``.
         particle_flow: Run the stages after tracking. Defaults to the
             preset's setting, or ``False`` without a preset.
-        threads: Threads for Geant4 and ACTS, 2 or more. Defaults to the
-            stage configs' value (2).
+        threads: Threads for Geant4 and ACTS, 2 or more. Defaults to
+            :func:`default_threads`: the available CPUs, at most 8 and at
+            most one per event.
         pandora_processes: Concurrent Pandora processes. Defaults to the
             stage config's value (1). One process needs about 2 GB without
             pileup and about 6 GB at pileup 200.
+        prebuilt_madgraph: Download the MadGraph process compiled in the
+            pinned sim image instead of running the MadGraph Init stage, where
+            :file:`pipeline_config.yaml` lists one for the channel. ``False``
+            compiles it in the run.
         remote: If ``True``, submit the job to the SaaS backend instead of
             running locally. Requires ``pip install 'colliderml[remote]'``.
             The backend does not run particle flow yet.
@@ -410,6 +446,16 @@ def simulate(
     resolved_reco_image = reco_image or pinned.reco_image
 
     rt = check_runtime_available(runtime)
+    if not quiet:
+        for note in runtime_settings(rt).notes:
+            print(f"{rt}: {note}")
+    if str(default_cache_root()).startswith("/afs/") and not os.environ.get("COLLIDERML_CACHE"):
+        # CERN lxplus: home directories are on AFS, with a small quota.
+        print(
+            f"warning: the cache {default_cache_root()} is on AFS. It needs about 3 GB; "
+            "set COLLIDERML_CACHE to a local directory, for example /tmp/$USER/colliderml.",
+            file=sys.stderr,
+        )
     needed_images = [resolved_sim_image]
     if use_particle_flow:
         needed_images.append(resolved_reco_image)
@@ -426,6 +472,22 @@ def simulate(
     manifest = generate_stage_manifest(
         resolved_channel, prod_root=prod, particle_flow=use_particle_flow
     )
+    if prebuilt_madgraph:
+        manifest, compile_reason = use_prebuilt_process(
+            manifest,
+            channel=resolved_channel,
+            processes=pinned.madgraph_processes,
+            prod_root=prod,
+            output_dir=out_dir,
+            cache_dir=default_cache_root() / "madgraph",
+            sim_image=resolved_sim_image,
+            pinned_sim_image=load_pipeline_config(environ={}).sim_image,
+            quiet=quiet,
+        )
+        if compile_reason and not quiet:
+            print(f"Compiling the MadGraph process in this run: {compile_reason}.")
+    if threads is None:
+        threads = default_threads(resolved_events)
     # Apply the caller's kwargs by writing per-run stage configs under
     # <output_dir>/configs/<run_id>/. Each stage script reads its config
     # from disk, so without them the static configs would win.

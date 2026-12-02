@@ -12,7 +12,7 @@
 production_repo: "https://github.com/OpenDataDetector/ColliderML-Production.git"
 
 # Git tag (or branch, or commit) of that repository.
-production_ref: "pipeline-v0.3.0"
+production_ref: "pipeline-v0.3.1"
 
 # Generation, Geant4, ACTS digitisation and tracking, truth tables, packaging.
 # This is the sw:pr-8 build, pinned by digest.
@@ -22,3 +22,18 @@ sim_image: "ghcr.io/opendatadetector/sw@sha256:31dc28312308e87d7406c1b494b1eed46
 # particle_flow=True runs. This is colliderml-reco:20261127, pinned by digest
 # (recipe: image/colliderml-reco/ in the production repository).
 reco_image: "ghcr.io/opendatadetector/colliderml-reco@sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9"
+
+# MadGraph processes compiled in sim_image, downloaded instead of running the
+# MadGraph Init stage (hours for the merged ttbar process). Used only with the
+# sim_image above and an init config with init_config_sha256; otherwise, or if
+# the download fails, the run compiles the process. The file is checked against
+# sha256 and kept in the cache directory.
+madgraph_processes:
+  ttbar:
+    # p p > t t~ + 0, 1, 2 jets at NLO, FxFx merged (the released samples' settings),
+    # compiled in sw:pr-8 (the sim_image digest above).
+    url: "https://github.com/OpenDataDetector/ColliderML-Production/releases/download/pipeline-v0.3.1/madgraph_process_docker_test_ttbar_v1_fxfx_sw-pr8.tgz"
+    sha256: "00426438ce2de3fa817ef731e8148ad46b34347a0b628025e31e9507a909310a"
+    size_mb: 382
+    init_config: "configs_development/docker_test/ttbar/madgraph_init_config.yaml"
+    init_config_sha256: "e6b80c8e6284da59beb6b7a397c67c4c706fc9da5eb37e9ddac98265942186a1"

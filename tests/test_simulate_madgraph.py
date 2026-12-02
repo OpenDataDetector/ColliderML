@@ -1,0 +1,96 @@
+"""Unit tests for :mod:`colliderml.simulate.madgraph` (compiled MadGraph processes)."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Dict, List
+
+import pytest
+import yaml
+
+from colliderml.simulate import madgraph as mg_mod
+from colliderml.simulate.config import MadGraphProcess, load_pipeline_config
+
+INIT = "configs_development/docker_test/ttbar/madgraph_init_config.yaml"
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _setup(tmp_path: Path, payload: bytes = b"compiled process") -> tuple:
+    prod = tmp_path / "prod"
+    init = prod / INIT
+    init.parent.mkdir(parents=True)
+    init.write_text(yaml.safe_dump({"campaign": "docker_test", "dataset": "ttbar", "version": "v1",
+                                    "common": {"output_base_dir": "/output"}}))
+    source = tmp_path / "published.tgz"
+    source.write_bytes(payload)
+    process = MadGraphProcess(url=source.as_uri(), sha256=_sha(payload), size_mb=1.0, init_config=INIT,
+                              init_config_sha256=_sha(init.read_bytes()))
+    manifest: List[Dict[str, str]] = [
+        {"stage": "madgraph_init", "config_path": INIT},
+        {"stage": "madgraph_generation", "config_path": "g.yaml"},
+    ]
+    return prod, process, manifest
+
+
+def _use(tmp_path: Path, prod: Path, process: MadGraphProcess, manifest, **kw):
+    args = dict(channel="ttbar", processes={"ttbar": process}, prod_root=prod, output_dir=tmp_path / "out",
+                cache_dir=tmp_path / "cache", sim_image="sim@1", pinned_sim_image="sim@1", quiet=True)
+    args.update(kw)
+    return mg_mod.use_prebuilt_process(manifest, **args)
+
+
+def test_compiled_process_replaces_the_init_stage(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    new, reason = _use(tmp_path, prod, process, manifest)
+    assert reason is None
+    assert [m["stage"] for m in new] == ["madgraph_generation"]
+    placed = tmp_path / "out" / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz"
+    assert placed.read_bytes() == b"compiled process"
+    assert (tmp_path / "cache" / f"{process.sha256}.tgz").is_file()
+    # second run: from the cache, even with the source gone
+    (tmp_path / "published.tgz").unlink()
+    new, reason = _use(tmp_path, prod, process, manifest, output_dir=tmp_path / "out2")
+    assert reason is None and len(new) == 1
+
+
+@pytest.mark.parametrize("change", ["image", "config", "channel"])
+def test_init_stage_stays_when_the_process_does_not_apply(tmp_path: Path, change: str) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    kw = {}
+    if change == "image":
+        kw["sim_image"] = "sim@2"
+    elif change == "config":
+        (prod / INIT).write_text((prod / INIT).read_text() + "mg_generate_command: other\n")
+    else:
+        kw["processes"] = {}
+    new, reason = _use(tmp_path, prod, process, manifest, **kw)
+    assert new == manifest and reason
+    assert not (tmp_path / "cache").exists()
+
+
+def test_a_corrupt_download_falls_back_to_compiling(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    (tmp_path / "published.tgz").write_bytes(b"truncated")
+    new, reason = _use(tmp_path, prod, process, manifest)
+    assert new == manifest and "could not be downloaded" in reason
+    assert "expected" in capsys.readouterr().err
+    assert list((tmp_path / "cache").iterdir()) == []
+
+
+def test_channel_without_init_stage_is_untouched(tmp_path: Path) -> None:
+    manifest = [{"stage": "pythia_generation", "config_path": "p.yaml"}]
+    assert mg_mod.use_prebuilt_process(
+        manifest, channel="higgs_portal", processes={}, prod_root=tmp_path, output_dir=tmp_path,
+        cache_dir=tmp_path, sim_image="a", pinned_sim_image="a") == (manifest, None)
+
+
+def test_pinned_config_lists_a_ttbar_process_built_in_the_pinned_image() -> None:
+    pinned = load_pipeline_config(environ={})
+    process = pinned.madgraph_processes["ttbar"]
+    assert process.url.startswith("https://")
+    assert len(process.sha256) == 64 and len(process.init_config_sha256) == 64
+    assert process.init_config == INIT

@@ -28,6 +28,128 @@ from colliderml.simulate.docker import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_host_probe(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most tests fake subprocess.run for one command; keep the host probe out of their call lists."""
+    if "real_probe" not in request.keywords:
+        monkeypatch.setattr(docker_mod, "runtime_settings", lambda rt: docker_mod.RuntimeSettings())
+
+
+def _podman_info(*, rootless=True, selinux=False, uid_sizes=(1,), driver="overlay", options=None) -> dict:
+    return {
+        "host": {
+            "security": {"rootless": rootless, "selinuxEnabled": selinux},
+            "idMappings": {"uidmap": [{"container_id": 0, "host_id": 1000 + i, "size": n}
+                                      for i, n in enumerate(uid_sizes)]},
+        },
+        "store": {"graphDriverName": driver, "graphOptions": options or {}},
+    }
+
+
+def test_docker_gets_no_extra_options() -> None:
+    settings = docker_mod.detect_runtime_settings(
+        "docker", version_text="Docker version 27.3.1, build ce12230", tun_usable=False,
+        selinux_enforcing=True, storage_dir="/tmp/x",
+    )
+    assert settings == docker_mod.RuntimeSettings()
+
+
+def test_podman_installed_as_docker_is_detected() -> None:
+    # lxplus: `docker` is the podman-docker emulation (RHEL 9, SELinux enforcing, no subuid, no tun)
+    settings = docker_mod.detect_runtime_settings(
+        "/usr/bin/docker",
+        version_text="podman version 5.8.5",
+        info=_podman_info(selinux=True, options={"overlay.mountopt": "nodev,metacopy=on"}),
+        tun_usable=False,
+    )
+    assert settings.run_args == ("--security-opt", "label=disable", "--network", "host")
+    assert settings.global_args == (
+        "--storage-opt", "overlay.mountopt=nodev,metacopy=on",
+        "--storage-opt", "overlay.ignore_chown_errors=true",
+    )
+    assert len(settings.notes) == 3
+
+
+def test_podman_with_subuid_range_and_tun_is_left_alone() -> None:
+    settings = docker_mod.detect_runtime_settings(
+        "podman", version_text="podman version 5.2.2", info=_podman_info(uid_sizes=(1, 65536)),
+        tun_usable=True,
+    )
+    assert settings == docker_mod.RuntimeSettings()
+
+
+def test_ignore_chown_errors_already_configured_is_not_repeated() -> None:
+    settings = docker_mod.detect_runtime_settings(
+        "podman", info=_podman_info(options={"overlay.ignore_chown_errors": "true"}),
+    )
+    assert settings.global_args == ()
+
+
+def test_vfs_store_gets_its_own_option_and_root_podman_none() -> None:
+    vfs = docker_mod.detect_runtime_settings("podman", info=_podman_info(driver="vfs"))
+    assert vfs.global_args == ("--storage-opt", "vfs.ignore_chown_errors=true")
+    root = docker_mod.detect_runtime_settings(
+        "podman", info=_podman_info(rootless=False, uid_sizes=(4294967295,)), tun_usable=False
+    )
+    assert root.global_args == () and root.run_args == ()
+
+
+def test_storage_dir_sets_root_and_runroot_but_not_for_podman_hpc() -> None:
+    settings = docker_mod.detect_runtime_settings(
+        "podman", info=_podman_info(uid_sizes=(1, 65536)), storage_dir="/tmp/me/containers"
+    )
+    assert settings.global_args == (
+        "--root", "/tmp/me/containers/storage", "--runroot", "/tmp/me/containers/run",
+    )
+    hpc = docker_mod.detect_runtime_settings(
+        "podman-hpc", info=_podman_info(selinux=True), storage_dir="/tmp/me/containers", tun_usable=False
+    )
+    assert hpc.global_args == ()
+    assert hpc.run_args == ("--security-opt", "label=disable", "--network", "host")
+
+
+def test_selinux_falls_back_to_the_host_when_info_is_missing() -> None:
+    settings = docker_mod.detect_runtime_settings("podman", info={}, selinux_enforcing=True)
+    assert "label=disable" in settings.run_args
+
+
+@pytest.mark.real_probe
+def test_runtime_settings_probes_once_and_applies_everywhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    calls = []
+    info = json.dumps(_podman_info(selinux=True))
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[-1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="podman version 5.8.5\n", stderr="")
+        if cmd[-3:] == ["info", "--format", "json"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=info, stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(docker_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(docker_mod, "_tun_usable", lambda: False)
+    monkeypatch.setattr(docker_mod, "_SETTINGS_CACHE", {})
+    monkeypatch.setenv(docker_mod.CONTAINER_STORAGE_ENV, str(tmp_path / "store"))
+    assert docker_mod.pull_image("img:1", runtime="docker", interactive=False) is True
+    store = ["--root", str(tmp_path / "store" / "storage"), "--runroot", str(tmp_path / "store" / "run")]
+    assert calls[0] == ["docker", "--version"]
+    assert calls[1] == ["docker", *store, "info", "--format", "json"]
+    chown = ["--storage-opt", "overlay.ignore_chown_errors=true"]
+    assert calls[2] == ["docker", *store, *chown, "image", "inspect", "img:1"]
+    docker_mod.run_stage(prod_root=_prod_checkout(tmp_path), output_dir=tmp_path / "out",
+                         cache_dir=tmp_path / "cache", script="a/b.py", config_path="c.yaml",
+                         runtime="docker")
+    assert len(calls) == 4  # probed once
+    run = calls[-1]
+    assert run[:len(store) + len(chown) + 3] == ["docker", *store, *chown, "run", "--rm"]
+    assert run[run.index("--security-opt") + 1] == "label=disable"
+    assert run[run.index("--network") + 1] == "host"
+
+
 def test_get_container_runtime_detects_docker_or_podman() -> None:
     """Lightweight sanity check: detects whichever runtime is installed.
 

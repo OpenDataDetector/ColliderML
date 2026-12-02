@@ -18,13 +18,14 @@ The pinned ref and the image names come from
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 from colliderml.simulate.config import ENV_OVERRIDES, load_pipeline_config
 
@@ -64,8 +65,205 @@ STAGE_ENV_SCRIPT = "scripts/cli/docker_stage_env.sh"
 STAGE_TIMER_SCRIPT = "scripts/cli/stage_timer.py"
 
 
+#: Environment variable naming a directory for Podman's image store. When set,
+#: every Podman command gets ``--root <dir>/storage --runroot <dir>/run``, so the
+#: images can live on a local disk (``/tmp`` on CERN lxplus) without a
+#: storage.conf. Not used for Docker or ``podman-hpc``.
+CONTAINER_STORAGE_ENV = "COLLIDERML_CONTAINER_STORAGE"
+
+
 class ContainerRuntimeError(RuntimeError):
     """Raised when neither docker nor podman is available/usable."""
+
+
+@dataclass(frozen=True)
+class RuntimeSettings:
+    """Extra arguments a container runtime needs on this host.
+
+    Attributes:
+        global_args: Options placed between the runtime binary and its
+            subcommand (``podman --root ... run``). Used by every command, so
+            ``pull``, ``image exists`` and ``run`` see the same image store.
+        run_args: Options added to ``run``.
+        notes: One line per setting, saying why it was chosen.
+    """
+
+    global_args: Tuple[str, ...] = ()
+    run_args: Tuple[str, ...] = ()
+    notes: Tuple[str, ...] = ()
+
+
+def _is_truthy(value: object) -> bool:
+    return str(value).strip().lower() in ("1", "true", "yes")
+
+
+def detect_runtime_settings(
+    runtime: str,
+    *,
+    version_text: str = "",
+    info: Optional[Mapping[str, object]] = None,
+    tun_usable: bool = True,
+    selinux_enforcing: bool = False,
+    storage_dir: Optional[str] = None,
+) -> RuntimeSettings:
+    """Choose the Podman options a host needs, from what was probed on it.
+
+    This is the decision logic of :func:`runtime_settings`, kept free of side
+    effects so it can be tested for each kind of host. Docker gets no extra
+    options. For Podman (also when it is installed as ``docker``):
+
+    * SELinux enabled: ``--security-opt label=disable``. Otherwise the
+      container may not read the mounted pipeline checkout and output
+      directory, and relabelling them (``:z``) would change the user's files.
+    * Rootless without a usable ``/dev/net/tun``: ``--network host``. The
+      default rootless networks (pasta, slirp4netns) need the tun device, and
+      the first stage downloads the Geant4 data.
+    * Rootless without a subordinate UID range (no ``/etc/subuid`` entry):
+      ``--storage-opt <driver>.ignore_chown_errors=true``, unless the image
+      store already has it. Images with files of several owners do not unpack
+      otherwise. The options the store already has are passed along, because
+      ``--storage-opt`` replaces them.
+    * ``storage_dir`` (from ``$COLLIDERML_CONTAINER_STORAGE``): ``--root`` and
+      ``--runroot`` under it.
+
+    ``podman-hpc`` manages its own image store, so it only gets the ``run``
+    options.
+
+    Args:
+        runtime: Runtime binary (name or path).
+        version_text: Output of ``<runtime> --version``.
+        info: Parsed ``<runtime> info --format json`` (Podman only), read with
+            ``storage_dir`` applied.
+        tun_usable: Whether ``/dev/net/tun`` can be opened on this host.
+        selinux_enforcing: Whether SELinux is enforcing on this host (used when
+            ``info`` does not say).
+        storage_dir: Directory for the image store, or ``None``.
+
+    Returns:
+        The :class:`RuntimeSettings` to use.
+    """
+    name = Path(runtime).name
+    podman = name in ("podman", "podman-hpc") or "podman" in version_text.lower()
+    if not podman:
+        return RuntimeSettings()
+
+    info = info or {}
+    host = info.get("host") if isinstance(info.get("host"), dict) else {}
+    security = host.get("security") if isinstance(host.get("security"), dict) else {}
+    store = info.get("store") if isinstance(info.get("store"), dict) else {}
+
+    global_args: List[str] = []
+    run_args: List[str] = []
+    notes: List[str] = []
+
+    if name != "podman-hpc" and storage_dir:
+        root = Path(storage_dir).expanduser()
+        global_args += ["--root", str(root / "storage"), "--runroot", str(root / "run")]
+        notes.append(f"image store under {root} (${CONTAINER_STORAGE_ENV})")
+
+    selinux = security.get("selinuxEnabled")
+    if (_is_truthy(selinux) if selinux is not None else selinux_enforcing):
+        run_args += ["--security-opt", "label=disable"]
+        notes.append("SELinux is enabled: --security-opt label=disable")
+
+    rootless = _is_truthy(security.get("rootless", os.geteuid() != 0 if hasattr(os, "geteuid") else False))
+    if rootless and not tun_usable:
+        run_args += ["--network", "host"]
+        notes.append("rootless Podman without a usable /dev/net/tun: --network host")
+
+    id_mappings = host.get("idMappings") if isinstance(host.get("idMappings"), dict) else {}
+    uidmap = id_mappings.get("uidmap") or []
+    mapped = 0
+    for entry in uidmap if isinstance(uidmap, list) else []:
+        try:
+            mapped += int(entry.get("size", 0))
+        except (AttributeError, TypeError, ValueError):
+            pass
+    driver = str(store.get("graphDriverName") or "")
+    options = store.get("graphOptions") if isinstance(store.get("graphOptions"), dict) else {}
+    chown_key = f"{driver}.ignore_chown_errors"
+    if (
+        name != "podman-hpc"
+        and rootless
+        and 0 < mapped <= 1
+        and driver in ("overlay", "vfs")
+        and not _is_truthy(options.get(chown_key))
+    ):
+        for key, value in options.items():
+            if key != chown_key:
+                global_args += ["--storage-opt", f"{key}={value}"]
+        global_args += ["--storage-opt", f"{chown_key}=true"]
+        notes.append(f"no subordinate UID range for this user: {chown_key}=true")
+
+    return RuntimeSettings(tuple(global_args), tuple(run_args), tuple(notes))
+
+
+def _tun_usable() -> bool:
+    """Whether ``/dev/net/tun`` opens (the device node can exist without a driver)."""
+    try:
+        fd = os.open("/dev/net/tun", os.O_RDWR)
+    except OSError:
+        return False
+    os.close(fd)
+    return True
+
+
+def _selinux_enforcing() -> bool:
+    try:
+        return Path("/sys/fs/selinux/enforce").read_text().strip() == "1"
+    except OSError:
+        return False
+
+
+_SETTINGS_CACHE: Dict[Tuple[str, str], RuntimeSettings] = {}
+
+
+def runtime_settings(runtime: str) -> RuntimeSettings:
+    """Probe the host and the runtime once, and return the options it needs.
+
+    Runs ``<runtime> --version`` and, for Podman, ``<runtime> info --format
+    json``; see :func:`detect_runtime_settings` for the rules. The result is
+    cached per runtime and ``$COLLIDERML_CONTAINER_STORAGE`` value. The
+    user's containers.conf and storage.conf are never written.
+    """
+    storage_dir = os.environ.get(CONTAINER_STORAGE_ENV, "")
+    key = (runtime, storage_dir)
+    if key in _SETTINGS_CACHE:
+        return _SETTINGS_CACHE[key]
+
+    def _probe(cmd: List[str]) -> str:
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return out.stdout if out.returncode == 0 and isinstance(out.stdout, str) else ""
+
+    version_text = _probe([runtime, "--version"])
+    name = Path(runtime).name
+    info: Dict[str, object] = {}
+    if name in ("podman", "podman-hpc") or "podman" in version_text.lower():
+        pre = detect_runtime_settings(runtime, version_text=version_text, storage_dir=storage_dir or None,
+                                      info={"host": {"security": {"rootless": False}}})
+        try:
+            parsed = json.loads(_probe([runtime, *pre.global_args, "info", "--format", "json"]) or "{}")
+            info = parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            info = {}
+    settings = detect_runtime_settings(
+        runtime,
+        version_text=version_text,
+        info=info,
+        tun_usable=_tun_usable(),
+        selinux_enforcing=_selinux_enforcing(),
+        storage_dir=storage_dir or None,
+    )
+    _SETTINGS_CACHE[key] = settings
+    return settings
+
+
+def runtime_command(runtime: str) -> List[str]:
+    """``[runtime, *global options]``: the start of every command for ``runtime``."""
+    return [runtime, *runtime_settings(runtime).global_args]
 
 
 @dataclass(frozen=True)
@@ -135,7 +333,7 @@ def check_runtime_available(runtime: Optional[str] = None) -> str:
     rt = runtime or get_container_runtime()
     try:
         result = subprocess.run(
-            [rt, "info"],
+            [*runtime_command(rt), "info"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -170,7 +368,7 @@ def check_image_available(image: Optional[str] = None, *, runtime: Optional[str]
     # `image exists` is the Podman query, `image inspect` the Docker one.
     query = "inspect" if name == "docker" else "exists"
     result = subprocess.run(
-        [rt, "image", query, image],
+        [*runtime_command(rt), "image", query, image],
         capture_output=True,
         text=True,
     )
@@ -216,7 +414,7 @@ def pull_image(
             print("Aborted.")
             return False
     print(f"Pulling {image} via {rt}...")
-    result = subprocess.run([rt, "pull", image], timeout=3600)
+    result = subprocess.run([*runtime_command(rt), "pull", image], timeout=3600)
     return result.returncode == 0
 
 
@@ -433,10 +631,13 @@ def run_stage(
         '--output-subdir "$7" --seed "$8"'
     )
 
+    settings = runtime_settings(rt)
     cmd: List[str] = [
         rt,
+        *settings.global_args,
         "run",
         "--rm",
+        *settings.run_args,
         "-v",
         f"{prod_root}:/workspace",
         "-v",
