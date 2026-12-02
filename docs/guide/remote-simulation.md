@@ -1,65 +1,58 @@
 # Remote Simulation
 
 The ColliderML SaaS backend runs the same pipeline as
-[Local Simulation](./simulation.md) — but on NERSC Perlmutter, dispatched
-via a small FastAPI service. You submit a job, get a request ID, and
-collect the results from a per-request HuggingFace dataset when the run
-completes. No container runtime needed on your side.
+[Local Simulation](./simulation.md) on NERSC Perlmutter via a FastAPI
+service. Submit a job, get a request ID, and collect results from a
+per-request HuggingFace dataset when the run finishes. No local container
+runtime is required.
 
-This page covers the operator-facing story. For the API reference (every
-function signature, error type, env var), see
+For the API reference (signatures, error types, env vars), see
 [`colliderml.remote`](../library/remote.md).
 
 ## When to use remote simulation
 
-| Use remote when | Use local instead when |
+| Remote | Local |
 | :-- | :-- |
-| You need more than a few hundred events | You want tight iteration cycles |
-| You want realistic pileup (mu ≥ 10) | You have Docker/Podman already |
-| You are on a laptop / CI runner without Docker | You need offline reproducibility |
-| You want the job's output hosted on HuggingFace automatically | You are debugging the pipeline scripts themselves |
-| You want to earn credits by submitting benchmark models | |
+| More than a few hundred events | Tight iteration cycles |
+| Realistic pileup (mu ≥ 10) | Docker/Podman already available |
+| Laptop or CI runner without Docker | Offline reproducibility |
+| Automatic HuggingFace hosting of outputs | Debugging pipeline scripts |
+| Earning credits via benchmark submissions | |
 
-Remote runs are idempotent and *deduplicated*: if a request with the
-same parameters has already succeeded, the backend reuses the existing
-dataset and charges zero credits.
+Remote runs are idempotent and deduplicated: if an identical request has
+already succeeded, the backend reuses the existing dataset and charges
+zero credits.
 
 ## Prerequisites
 
-1. **Python 3.10 or newer**.
-2. **The remote extra**:
+1. Python 3.10 or newer.
+2. The `remote` extra:
    ```bash
    pip install "colliderml[remote]"
    ```
-   This pulls in `requests`. Everything else (`huggingface_hub`,
-   `pyyaml`) is already in the base install.
-3. **A HuggingFace account and token** with *read* permissions:
+   Installs `requests`; `huggingface_hub` and `pyyaml` are in the base install.
+3. A HuggingFace account and token with *read* permissions:
    ```bash
    huggingface-cli login     # interactive
    # or
    export HF_TOKEN=hf_xxxxxxxx
    ```
-   The token is used both to authenticate with the backend *and* to
-   pull the resulting dataset from HuggingFace.
+   Used both to authenticate with the backend and to pull the output dataset.
 
 ## Credits
 
-The backend uses a simple credit model:
+- 1 credit ≈ 1 node-hour ≈ 100 events at `pu0` (approximate; priced from the pipeline stages run).
+- New users receive a 10-credit seed grant on first login.
+- Benchmark wins and model zoo PRs earn additional credits; see [Benchmark Tasks](./tasks.md).
 
-- **1 credit ≈ 1 node-hour ≈ 100 events at `pu0`** (roughly; the backend
-  prices each request based on the pipeline stages it will run)
-- **New users get a 10-credit seed grant** on first login
-- **Benchmark wins and PRs to the model zoo earn additional credits** —
-  see [Benchmark Tasks](./tasks.md)
-
-Check your balance any time:
+Check your balance in Python:
 
 ```python
 import colliderml
 print(colliderml.balance(), "credits")
 ```
 
-Or on the CLI:
+Or via CLI:
 
 ```bash
 colliderml balance
@@ -67,13 +60,10 @@ colliderml balance
 
 ## Submitting a job
 
-There are two entry points:
+### `colliderml.simulate(remote=True)`
 
-### `colliderml.simulate(remote=True)` — integrated
-
-The drop-in counterpart to [local simulation](./simulation.md). Returns a
-`SimulationResult` whose `remote_request_id` is set so you can poll it
-later.
+Drop-in counterpart to [local simulation](./simulation.md). Returns a
+`SimulationResult` with `remote_request_id` set for polling.
 
 ```python
 import colliderml
@@ -85,16 +75,14 @@ result = colliderml.simulate(
 print(result.remote_request_id)
 ```
 
-`simulate()` returns **immediately** after the backend acknowledges the
-request. Use the request ID with `colliderml.remote.wait_for()` or the
-`colliderml status` CLI to track progress.
+`simulate()` returns immediately after the backend accepts the request.
+Track progress with `colliderml.remote.wait_for()` or `colliderml status`.
 
-### `colliderml.remote.submit(...)` — direct
+### `colliderml.remote.submit(...)`
 
-Lower-level than `simulate()`. You get the full :class:`RemoteSubmission`
-object back, with credits charged, estimated node-hours, and the initial
-state. Use this when you want tight control over the submit → poll →
-download loop.
+Lower-level interface returning the full `RemoteSubmission` object
+(credits charged, estimated node-hours, initial state) for direct
+control over the submit, poll, and download loop.
 
 ```python
 from colliderml.remote import submit, wait_for
@@ -127,20 +115,18 @@ Terminal states are `completed`, `failed`, and `cancelled`. `wait_for`
 raises `RuntimeError` on `failed` / `cancelled` and `TimeoutError` when
 a supplied `timeout` elapses.
 
-**Cancellation** — contact the backend admin (see the internal
-[admin](../internal/admin.md) runbook) for now; a user-facing
-cancellation endpoint is planned.
+No user-facing cancellation endpoint exists yet (planned); contact the
+backend admin (see [admin](../internal/admin.md)).
 
 ## Collecting outputs
 
-Completed requests expose their output dataset at:
+Completed requests publish their dataset at:
 
 ```
 hf.co/datasets/ColliderML/req-<request_id>
 ```
 
-You can load it with the same convenience you use for the canonical
-release:
+Download and load it locally:
 
 ```python
 import colliderml
@@ -173,35 +159,21 @@ does both steps in one call.
 | Env var | Meaning | Default |
 | :-- | :-- | :-- |
 | `COLLIDERML_BACKEND` | Backend base URL | `https://colliderml-backend.onrender.com` |
-| `HF_TOKEN` | Explicit HuggingFace token (overrides hub login) | — |
-| `HUGGING_FACE_HUB_TOKEN` | Fallback env var | — |
+| `HF_TOKEN` | Explicit HuggingFace token (overrides hub login) | - |
+| `HUGGING_FACE_HUB_TOKEN` | Fallback env var | - |
 
 Pass `backend_url=` to any client function to override per-call.
 
 ## Troubleshooting
 
-**`RuntimeError: Authentication failed`** — the backend rejected your
-token. Re-run `huggingface-cli login` and try again. Make sure your
-token has at least *read* permissions.
+- `RuntimeError: Authentication failed`: backend rejected the token. Re-run `huggingface-cli login` and check that the token has at least *read* permissions.
+- `RuntimeError: Insufficient credits`: request cost exceeds balance. Reduce `events` or `pileup`, or earn credits via benchmark submissions. Check balance with `colliderml balance`.
+- `RuntimeError: Duplicate request`: an identical request already ran. Use the existing dataset URL from the error detail instead of resubmitting.
+- `Could not reach ColliderML backend`: network, DNS, or backend outage. `curl https://colliderml-backend.onrender.com/v1/leaderboard/tracking` returns `[]` or a list of entries while the backend is up.
+- `ImportError: The colliderml.remote client requires the 'remote' extra`: run `pip install 'colliderml[remote]'`.
 
-**`RuntimeError: Insufficient credits`** — the backend priced your
-request higher than your current balance. Reduce `events`, lower
-`pileup`, or earn more credits by submitting a benchmark entry. Run
-`colliderml balance` to see what you have.
-
-**`RuntimeError: Duplicate request`** — someone (possibly you) already
-ran exactly this request. The backend typically returns the existing
-dataset URL in the error detail — use that instead of re-submitting.
-
-**`Could not reach ColliderML backend`** — network, DNS, or the backend
-is down. `curl https://colliderml-backend.onrender.com/v1/leaderboard/tracking`
-returns `[]` or a list of entries while the backend is up.
-
-**`ImportError: The colliderml.remote client requires the 'remote' extra`**
-— run `pip install 'colliderml[remote]'`.
-
-## Next steps
+## See also
 
 - [Remote API reference](../library/remote.md)
-- [Local simulation guide](./simulation.md) — when to stay on your own machine
-- [Benchmark tasks](./tasks.md) — earn more credits
+- [Local simulation guide](./simulation.md): running locally
+- [Benchmark tasks](./tasks.md): earning credits

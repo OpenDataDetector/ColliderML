@@ -4,72 +4,64 @@ search: false
 
 # Running production stages (`run_stage.py`)
 
-The complete operator's guide to ColliderML production on Perlmutter: how
-`run_stage.py` works, **both run mechanisms** (the original shifter/cvmfs one and
-the new podman-hpc container one), how configs are structured, how parquet gets
-written (legacy `convert_all` vs the native Arrow writer, with regression
-evidence), and every gotcha we know about. Scripts live in
+Operator reference for `run_stage.py` on NERSC Perlmutter. Scripts are in
 [`colliderml-production`](https://github.com/OpenDataDetector/colliderml-production)
 under `scripts/cli/`.
 
-::: tip Which entry point?
-- **`run_stage.py`** (this page) — NERSC production: interactive smoke runs *and*
-  SLURM at scale, driven entirely by a config YAML.
-- **`run_docker.sh` / `run_pipeline_docker.sh`** — local laptop / dev, or the public
-  `colliderml.simulate` library. Plain `docker run`. Not covered here.
+::: tip Entry points
+- `run_stage.py`: NERSC production (interactive smoke runs and SLURM jobs), driven by config YAML.
+- `run_docker.sh` and `run_pipeline_docker.sh`: local development and `colliderml.simulate` via `docker run` (not covered here).
 :::
 
-## The mental model (unchanged across both mechanisms)
+## Execution model
 
-`run_stage.py` itself is **identical** in the old and new worlds — the run
-mechanism lives entirely in its helpers (`cli_utils.py`, `env_setup.yaml`,
-`job_submission.py`). What never changes:
+`run_stage.py` is identical across both run mechanisms; the container and batch
+logic sits in `cli_utils.py`, `env_setup.yaml`, and `job_submission.py`.
 
-- **Config-driven.** You pass config file(s), not flags describing the work. The
-  `stage:` field selects the stage; everything else (events, environment,
-  execution mode, output) is config too. There is intentionally **no** `--stage`,
-  `--config`, or `--output` flag.
-- **One config = one stage.** A dataset is produced by running several configs in
-  order (gen → sim → digi → convert), each its own file, under
-  `configs_production/<campaign>/<dataset>/`.
-- **`env_setup.yaml` supplies environment defaults.** The stage config is merged
-  over it; per-stage blocks list the shell lines sourced before the stage script
-  runs.
-- **Every run is git-committed.** `run_stage.py` refuses to run on `master`/`main`
-  (use a config branch, or `--allow-master`) and writes an
-  `expanded_config.yaml` snapshot + `.git_commit_success` marker into the dataset
-  dir for provenance.
-- **The stage script invocation is always** `python <script>.py --config <yaml>
+- Inputs are config YAML files rather than job-description flags. The `stage:`
+  field selects the stage, and events, environment, execution mode, and output
+  paths are all configured there. There is no `--stage`, `--config`, or
+  `--output` flag.
+- One config file corresponds to one stage. A dataset runs a sequence of configs
+  (gen → sim → digi → convert) under `configs_production/<campaign>/<dataset>/`.
+- `env_setup.yaml` provides default environment settings, merged beneath the
+  stage config. Per-stage blocks list shell commands sourced before the stage
+  script runs.
+- Every run is git-committed for provenance. `run_stage.py` exits on
+  `master`/`main` unless `--allow-master` is passed, and writes
+  `expanded_config.yaml` and a `.git_commit_success` marker to the dataset
+  directory.
+- Every stage script is invoked as `python <script>.py --config <yaml>
   --output <run_dir> --output-subdir <ID> --seed <dataset>_<version>_run<ID>`.
 
-## Two run mechanisms — old and new
+## Run mechanisms: shifter vs podman-hpc
 
-| | **Old (shifter / cvmfs / conda)** | **New (podman-hpc container)** |
+| | Old (shifter / cvmfs / conda) | New (podman-hpc container) |
 | :-- | :-- | :-- |
-| Where it lives | GitHub `master` (what all pre-2026-06 datasets used) | PRs [#42](https://github.com/OpenDataDetector/colliderml-production/pull/42) / [#43](https://github.com/OpenDataDetector/colliderml-production/pull/43) + `feat/two-container-pipeline`; used by `drift_beamspot` onward |
+| Branch / PR | GitHub `master` (all pre-2026-06 datasets) | PRs [#42](https://github.com/OpenDataDetector/colliderml-production/pull/42) / [#43](https://github.com/OpenDataDetector/colliderml-production/pull/43) + `feat/two-container-pipeline`; used from `drift_beamspot` onward |
 | Environment | mixed: shifter-ATLAS image + cvmfs LCG views + bare-metal ACTS/dd4hep + conda | one self-contained image (spack HEP stack), no cvmfs, no conda |
 | Container tech | `shifter --image=… --module=cvmfs` | `podman-hpc run` (+ `podman-hpc load -i <tarball>` per node) |
-| Which stages containerised | only `SHIFTER_STAGES` (pythia/gun gen, merge_smear, sim, digi, calo_digi, pandora); **MadGraph ran on the host** | **every stage** runs in the image (MadGraph included — the MG5-PY8 interface is baked in) |
+| Containerised stages | only `SHIFTER_STAGES` (pythia/gun gen, merge_smear, sim, digi, calo_digi, pandora); MadGraph ran on the host | every stage runs in the image (including MadGraph with the MG5-PY8 interface baked in) |
 | Default image | `registry.cern.ch/atlasadc/atlas-grid-almalinux9` | `ghcr.io/opendatadetector/sw:pr-8` (or the two-container sim/reco pair) |
 | Datasets produced | `hard_scatter/*` (zprime, tth, …), `full_pileup/*`, pilots | `drift_beamspot/*`, everything new |
 
-### How the old mechanism ran a stage
+### Shifter / cvmfs (old)
 
-For a stage in `SHIFTER_STAGES`, `cli_utils` emitted
+For stages in `SHIFTER_STAGES`, `cli_utils` emits
 `shifter --image=registry.cern.ch/atlasadc/atlas-grid-almalinux9 --module=cvmfs …`
-and the per-stage `env_setup.yaml` block sourced the environment inside it — e.g.
-`simulation` did the ATLAS local setup
-(`source $ATLAS_LOCAL_ROOT_BASE/user/atlasLocalSetup.sh`), `madgraph` sourced a
-cvmfs LCG view (`source /cvmfs/sft.cern.ch/lcg/views/setupViews.sh <view>`) plus a
-local python env. `madgraph_init`/`madgraph_generation` ran **directly on the
-host** against a host-built MG5. This is the deeply-proven path — every released
-dataset up to mid-2026 came from it — but it depends on cvmfs availability, host
-toolchains, and ATLAS infrastructure that ColliderML doesn't control.
+and the per-stage `env_setup.yaml` block sources the environment inside the
+container. For example, `simulation` runs ATLAS local setup
+(`source $ATLAS_LOCAL_ROOT_BASE/user/atlasLocalSetup.sh`), and `madgraph`
+sources a cvmfs LCG view
+(`source /cvmfs/sft.cern.ch/lcg/views/setupViews.sh <view>`) plus a local Python
+environment. `madgraph_init` and `madgraph_generation` run on the host against a
+host-built MG5. Every dataset released up to mid-2026 used this path, though it
+depends on cvmfs, host toolchains, and external ATLAS infrastructure.
 
-### How the new mechanism runs a stage
+### Podman-hpc container (new)
 
-You run `run_stage.py` on a login node (you are *not* inside a container); it
-launches the container for you:
+`run_stage.py` is invoked on a login node outside any container and launches
+`podman-hpc`:
 
 ```
 podman-hpc run --rm -v /global/cfs/cdirs/m4958:/global/cfs/cdirs/m4958 \
@@ -77,25 +69,25 @@ podman-hpc run --rm -v /global/cfs/cdirs/m4958:/global/cfs/cdirs/m4958 \
     -c "source setup_container_env.sh && python simulation/digi_and_reco.py --config … --output …"
 ```
 
-CFS and `$PSCRATCH` are bind-mounted at their **same absolute paths** — no path
-translation anywhere. In SLURM mode, `job_submission.py`'s preamble does
-`podman-hpc image exists <c> || podman-hpc load -i <tarball>` once per node
-(login/compute nodes can't pull registries), then each `srun` task wraps the stage
-in `podman-hpc run`. The internal flag is still named `use_shifter` for legacy
-reasons; the emitted command is podman-hpc, verified free of
-`shifter`/`cvmfs`/`conda`.
+CFS and `$PSCRATCH` are bind-mounted at the same absolute paths, requiring no
+path translation. In SLURM mode, the `job_submission.py` preamble runs
+`podman-hpc image exists <c> || podman-hpc load -i <tarball>` once per node,
+since nodes cannot pull from registries. Each `srun` task then wraps the stage
+in `podman-hpc run`. The internal flag remains `use_shifter` for legacy reasons,
+but the emitted command uses `podman-hpc` with no `shifter`, `cvmfs`, or `conda`
+references.
 
-Container selection is config:
+Container selection fields:
 
 | Field | Meaning |
 | :-- | :-- |
 | `common.container` | Image the stage runs in (e.g. `ghcr.io/opendatadetector/sw:pr-8`) |
-| `common.container_tarball` | CFS tarball `podman-hpc load`ed per node in SLURM mode |
-| `common.stage_containers` | *Optional* per-stage override — routes `calo_digitization`/`pandora_reco` to the key4hep reco image in the two-container model (see `docs/TWO_CONTAINER_PIPELINE.md`); everything else falls back to `common.container` |
+| `common.container_tarball` | CFS tarball loaded per node via `podman-hpc load` in SLURM mode |
+| `common.stage_containers` | Optional per-stage override: routes `calo_digitization`/`pandora_reco` to the key4hep reco image in the two-container model (`docs/TWO_CONTAINER_PIPELINE.md`); other stages fall back to `common.container` |
 
-## Anatomy of a stage config (annotated)
+## Stage config
 
-A live production config (`configs_production/drift_beamspot/single_muon_10GeV/digitization_config.yaml`):
+Example production config (`configs_production/drift_beamspot/single_muon_10GeV/digitization_config.yaml`):
 
 ```yaml
 campaign: "drift_beamspot"        # -> output under <output_base_dir>/<campaign>/<dataset>/<version>/
@@ -130,15 +122,15 @@ debug_output_dir: ".../drift_beamspot/single_muon_10GeV/v1/runs/0"
 
 ## Execution modes & CLI
 
-Mode precedence: **CLI `--execution-mode` > `job_config.execution_mode` > default
-(`distributed_slurm`)**.
+Mode precedence: CLI `--execution-mode` > `job_config.execution_mode` > default
+(`distributed_slurm`).
 
 | Mode | What it does |
 | :-- | :-- |
-| `interactive` | Runs the stage as a subprocess **now**, on the current node. Smoke tests, pilots, debugging. |
-| `distributed_slurm` | One SLURM job; runs fan out across nodes. The production default. |
-| `monolithic_slurm` | One SLURM job, everything in one allocation (e.g. `madgraph_init`, which can't parallelise). |
-| `multi_node_slurm` | Multi-node job; **forced** when you pass several configs at once. |
+| `interactive` | Runs the stage as a subprocess on the current node (smoke tests, pilots, debugging). |
+| `distributed_slurm` | One SLURM job; runs fan out across nodes (production default). |
+| `monolithic_slurm` | One SLURM job, everything in one allocation (e.g. `madgraph_init`, which cannot parallelise). |
+| `multi_node_slurm` | Multi-node job; forced when multiple configs are passed. |
 
 ```
 python scripts/cli/run_stage.py <config.yaml> [<config2.yaml> …] [options]
@@ -150,15 +142,15 @@ python scripts/cli/run_stage.py <config.yaml> [<config2.yaml> …] [options]
   --allow-master         # permit running on master/main
 ```
 
-`debug_output_dir` (config field, interactive mode): the stage writes to that one
-directory and **the validation/guardian phase is skipped** (the validator expects
-numbered `runs/N` subdirs). Standard for pilots; never for real samples.
+Setting `debug_output_dir` in interactive mode writes to that directory and
+skips the validation/guardian phase (the validator expects numbered `runs/N`
+subdirectories). Use it for pilots only, not production samples.
 
 ## Stages
 
 | `stage:` | script | notes |
 | :-- | :-- | :-- |
-| `madgraph_init` | `simulation/madgraph_init.py` | one-time process compile; monolithic; **old: host / new: in-image** |
+| `madgraph_init` | `simulation/madgraph_init.py` | one-time process compile; monolithic; old: host / new: in-image |
 | `madgraph_generation` | `simulation/madgraph_gen.py` | parallel event gen off the process tarball |
 | `pythia_generation` | `simulation/pythia_gen.py` | |
 | `particlegun_generation` | `simulation/particlegun_gen.py` | |
@@ -170,88 +162,81 @@ numbered `runs/N` subdirs). Standard for pilots; never for real samples.
 | `convert_all` | `postprocessing/convert_all.py` | ROOT/edm4hep → parquet (legacy writer) |
 | `build_*`, `build_manifest` | `postprocessing/*.py` | per-object converters / manifest |
 
-## Parquet: `convert_all` vs the native Arrow writer
+## Parquet: `convert_all` vs native Arrow writer
 
-Two ways to get parquet, and this is where trust matters:
+Two paths produce Parquet output:
 
-**Legacy `convert_all`** (the proven path): digi writes ROOT
-(`measurements.root`, `particles.root`, `tracksummary_ambi.root`), then the
-`convert_all` stage reads ROOT + edm4hep via `pyedm4hep` and writes
-`parquet/{truth,reco}/…`. Every released dataset used this. It **still works in
-the new container** — all its deps (`pyarrow`, `pyedm4hep`, `polars`, …) are
-verified importable in `sw:pr-8`, and the env-setup pip guard now checks all of
-them (not just pyarrow) before deciding the install is complete.
+- Legacy `convert_all`: digitization writes ROOT (`measurements.root`,
+  `particles.root`, `tracksummary_ambi.root`), and `convert_all` reads ROOT and
+  edm4hep via `pyedm4hep` to write `parquet/{truth,reco}/…`. Every released
+  dataset used this path. It still runs in `sw:pr-8`, where all dependencies
+  (`pyarrow`, `pyedm4hep`, `polars`, …) are importable and checked by the
+  env-setup pip guard (not only pyarrow).
+- Native Arrow writer (`output_parquet_arrow: True` in the digitization config):
+  the ACTS Arrow plugin writes `particles`, `tracker_hits`, `tracker_simhits`,
+  and `tracks` Parquet directly during digitization without `convert_all`. Used
+  from `drift_beamspot` onward.
 
-**Native Arrow writer** (`output_parquet_arrow: True` on the digi config): the
-ACTS Arrow plugin writes `particles` / `tracker_hits` / `tracker_simhits` /
-`tracks` parquet **directly during digitization** — no convert_all needed for
-those tables. Used by `drift_beamspot` onward.
+### Regression check (2026-07)
 
-### Regression evidence (2026-07)
+A same-seed digitization of identical edm4hep input in `sw:pr-8` wrote both
+outputs and compared them in `tests/regression/test_actsnative_vs_v1.py`:
 
-A same-seed digitization of the same edm4hep input was run in `sw:pr-8` emitting
-**both** outputs, then compared
-(`tests/regression/test_actsnative_vs_v1.py`):
+- Fitted track parameters are bit-identical: max |native − convert_all| for
+  `d0`, `z0`, `phi`, `theta`, `qOverP` is 0.0 across all matched tracks.
+- Particle per-event counts and PDG multisets are identical. Tracker hits match
+  under the schema mapping (one row per measurement: event-nested Release-2
+  layout with a separate per-simhit `tracker_simhits` table vs flat v1).
+- Intended differences: `convert_all` drops events with zero tracks, while the
+  native writer keeps them as empty event rows. Downstream code must not assume
+  identical event_id density. Table schemas also differ (flat v1 vs Release-2
+  nested).
 
-- **Fitted track parameters are bit-identical** — max |native − convert_all| for
-  `d0`, `z0`, `phi`, `theta`, `qOverP` = **0.0** across all matched tracks.
-- Particles: identical per-event counts and PDG multisets. Tracker hits:
-  consistent under the schema mapping (both are one row per measurement —
-  native in the event-nested Release-2 layout with a separate per-simhit
-  `tracker_simhits` table, v1 flat).
-- **Known, intended differences:** (1) `convert_all` **drops events with zero
-  tracks**; the native writer keeps them as empty event-rows — downstream code
-  must not assume identical event_id density. (2) Table schemas differ (flat v1
-  vs Release-2 nested layout).
+### Calorimeter Parquet
 
-### Calo: convert_all only (for now)
+No available container image writes native calorimeter Parquet. The
+tracker-hits-v2 ACTS rebase omitted PR #5441, so `EDM4hepCaloHitInputConverter`
+is absent in both `sw:pr-8` and the older arrow-dev image. `digi_and_reco.py`
+detects this and logs a warning. Calorimeter Parquet must be generated with
+`convert_all` (or `convert_calo_digi.py` on Pandora reco output).
 
-**No currently-available image can write native calo parquet.** The
-tracker-hits-v2 ACTS rebase dropped the calo converter machinery (PR #5441 was
-not re-applied), verified empirically: `EDM4hepCaloHitInputConverter` is absent
-in both `sw:pr-8` and the older arrow-dev image. `digi_and_reco.py`
-feature-detects this and logs a warning. Until an image restores it, **calo
-parquet comes exclusively from `convert_all`** (or `convert_calo_digi.py` on
-Pandora reco output) — i.e. the old trusted path is the only path for calo.
+## Gotchas
 
-## Gotchas (all of them)
-
-- **Use the right host python:** launch `run_stage.py` with
-  `software/colliderml_env/bin/python`. The default login-node PATH can resolve
-  to an ancient jupyter python whose `simple_slurm` lacks `add_cmd` (SLURM
-  submission crashes). That env also swallows INFO logging — a successful
-  run/dry-run can print *nothing*; check the exit code and the
-  `<dataset>/<version>/dry_run/` scripts. The git-commit gate prompts
-  interactively, so commit your config first when running headless.
-- **Run from a config branch, not `master`** — the git-guard blocks it
-  (`--allow-master` to override).
-- **`podman-hpc` fails *silently* on shared-qos nodes.** Use a login node or an
-  exclusive/interactive/debug allocation. (Reco/Pandora stages are CPU-only:
-  `-C cpu`.)
-- **The `/cache` ODD-v4 shadow trap** (manual container runs only): sourcing
-  `setup_container_env.sh` by hand builds an ODD **v4** factory lib into
-  `/cache` and prepends it to `LD_LIBRARY_PATH`, shadowing the image's
-  `/opt/odd` v6 factories → dd4hep "no factory" crash in any geometry stage.
-  Production via `run_stage` avoids this (it leaves `COLLIDERML_CACHE` pointing
-  at the image's baked cache). If you source the setup manually, strip it:
+- Launch `run_stage.py` with `software/colliderml_env/bin/python`. The default
+  login-node PATH can resolve to an old Jupyter Python whose `simple_slurm`
+  lacks `add_cmd`, crashing SLURM submission. That environment also suppresses
+  INFO logging, so a successful run or dry-run may print nothing; check the exit
+  code and `<dataset>/<version>/dry_run/` scripts. Commit configs before
+  headless runs because the git-commit gate prompts interactively.
+- Run from a config branch rather than `master`; the git guard blocks `master`
+  unless `--allow-master` is passed.
+- `podman-hpc` fails silently on shared-qos nodes. Use a login node or an
+  exclusive, interactive, or debug allocation. Reco and Pandora stages are
+  CPU-only (`-C cpu`).
+- Manual container runs only: sourcing `setup_container_env.sh` by hand builds
+  an ODD v4 factory library into `/cache` and prepends it to `LD_LIBRARY_PATH`.
+  This shadows the image's `/opt/odd` v6 factories and causes a dd4hep "no
+  factory" crash in geometry stages. `run_stage` avoids this by leaving
+  `COLLIDERML_CACHE` at the image's baked cache. After manual sourcing, strip
+  `/cache`:
   `export LD_LIBRARY_PATH=$(echo "$LD_LIBRARY_PATH" | tr ':' '\n' | grep -v '^/cache' | paste -sd:)`
-- **Pin images by digest before scaling.** `pr-4`/`pr-8` are *mutable* PR tags; a
-  re-tag can silently change the stack under a campaign.
-- **A host-built `madgraph_process.tgz` is NOT portable into the container**
-  (FastJet ABI + CutTools mismatch). Regenerate the process in-image with
-  `madgraph_init` when switching mechanisms. Do not assume the tarball transfers.
-- **`debug_output_dir` disables validation** — pilots only.
-- **File-exists ≠ stage-done.** ROOT writers create files at start and finalize
-  at sequencer end; a killed job leaves readable-but-partial files. Gate on the
-  job log's "Processed N events", which is what the dataset loaders do.
-- **Never merge ROOT histogram files** across runs (corrupts widths);
-  row-concatenate TTrees / parquet instead.
-- **Stale failure reports:** the guardian's `failure_report_*_FINAL.txt` can be
-  false alarms from earlier attempts (e.g. globbing `events.hepmc3` when the
-  config writes `events.hepmc`). The authoritative record is
-  `validation_reports/*.json` + what's on disk.
+- Pin container images by digest before scaling. `pr-4` and `pr-8` are mutable
+  PR tags; a re-tag can change the stack mid-campaign.
+- Host-built `madgraph_process.tgz` tarballs do not work inside the container
+  (FastJet ABI and CutTools mismatch). Regenerate the process in-image with
+  `madgraph_init` when switching mechanisms.
+- `debug_output_dir` disables validation; use it for pilots only.
+- File existence does not mean a stage finished. ROOT writers create files at
+  startup and finalize at sequencer end, leaving readable partial files if a job
+  is killed. Check the job log for "Processed N events", as the dataset loaders
+  do.
+- Do not merge ROOT histogram files across runs (this corrupts widths);
+  row-concatenate TTrees or Parquet instead.
+- Guardian `failure_report_*_FINAL.txt` files can be stale false alarms from
+  earlier attempts (for example, globbing `events.hepmc3` when the config writes
+  `events.hepmc`). Check `validation_reports/*.json` and the files on disk.
 
-## Worked examples
+## Examples
 
 ```bash
 # interactive pilot into a known dir (debug_output_dir set in the config):
@@ -266,14 +251,13 @@ python scripts/cli/run_stage.py .../ttbar/digitization_config.yaml --run-range 0
 python scripts/cli/run_stage.py .../ttbar/madgraph_init_config.yaml --execution-mode monolithic_slurm
 ```
 
-## Status / provenance (2026-07)
+## Status (2026-07)
 
-- GitHub `master` = **old mechanism** (shifter/cvmfs/conda). The new container
-  mechanism is in open PRs **#42** (podman-hpc run mechanism) and **#43**
-  (Pandora reco stages), with the drift_beamspot campaign on top (#50). The
-  running copy on Perlmutter is `colliderml-prod-container` branch
-  `feat/two-container-pipeline`.
-- Back-compat regression suite: `tests/regression/` (same-seed dual-output
-  driver + pytest comparison). Calo coverage blocked on the #5441 machinery.
-- The old `README.md` / `scripts/cli/README.md` in the production repo predate
-  the container mechanism; this page supersedes them.
+- GitHub `master` holds the old shifter/cvmfs/conda mechanism. The podman-hpc
+  container mechanism is in PRs #42 (run mechanism) and #43 (Pandora reco
+  stages), with the drift_beamspot campaign in #50. The Perlmutter working copy
+  is `colliderml-prod-container` on branch `feat/two-container-pipeline`.
+- Regression suite: `tests/regression/` (same-seed dual-output driver and pytest
+  comparison). Calo coverage is blocked on #5441.
+- `README.md` and `scripts/cli/README.md` in the production repo predate the
+  container mechanism and are superseded here.

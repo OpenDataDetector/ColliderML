@@ -1,21 +1,19 @@
 # `colliderml.remote`
 
-API reference for the ColliderML SaaS backend client. For the conceptual
-overview — credits, auth, when to use remote vs. local — see
+API reference for the ColliderML SaaS backend client. For credits,
+authentication, and remote vs. local usage, see
 [Remote Simulation](../guide/remote-simulation.md).
 
-This module lives behind the **`remote` extra**:
+Install the `remote` extra (adds `requests` as the only extra runtime
+dependency):
 
 ```bash
 pip install "colliderml[remote]"
 ```
 
-The only additional runtime dependency is `requests`; everything else is
-already in the base install.
-
 ## Public surface
 
-All of these are importable directly from `colliderml.remote`:
+Importable directly from `colliderml.remote`:
 
 | Symbol | Kind | Purpose |
 | :-- | :-- | :-- |
@@ -41,34 +39,31 @@ colliderml.remote.submit(
 ) -> RemoteSubmission
 ```
 
-Submits a new simulation request. Returns immediately after the backend
-acknowledges the submission — to block until the job is done, follow up
-with [`wait_for`](#wait_for).
+Submits a simulation request and returns once the backend acknowledges
+it. To block until completion, call [`wait_for`](#wait_for).
 
 **Behaviour**
 
 - `HF_TOKEN` (or the `huggingface-cli` saved token) is used as the
   bearer credential.
-- If the backend recognises the request as an exact duplicate of a
-  completed run, the returned `RemoteSubmission` is populated from the
-  cached result and no new compute is scheduled. A reuse notice is
-  printed to stderr.
-- Non-2xx responses are translated into `RuntimeError` with an
-  actionable message: 401 points users at `huggingface-cli login`, 402
-  surfaces the backend's "insufficient credits" detail verbatim, 409 is
-  reported as a duplicate, and everything else is a generic
-  "Backend error {code}".
+- Exact duplicates of a completed run return the cached
+  `RemoteSubmission` without scheduling compute, and print a reuse
+  notice to stderr.
+- Non-2xx responses raise `RuntimeError`: 401 directs to
+  `huggingface-cli login`, 402 includes the backend's "insufficient
+  credits" detail verbatim, 409 reports a duplicate, and other codes
+  raise "Backend error {code}".
 
 **Raises**
 
-- `RuntimeError` — auth, credits, or backend error.
-- `ImportError` — the `remote` extra is not installed.
+- `RuntimeError`: auth, credits, or backend error.
+- `ImportError`: the `remote` extra is not installed.
 
 ## `status(request_id, *, backend_url=None)` → `RemoteSubmission` { #status }
 
-Fetches the current state of an existing request. The returned object is
-a **new snapshot**; it does not share identity with any previous
-`RemoteSubmission` for the same request.
+Fetches the current state of an existing request as a new
+`RemoteSubmission` snapshot (does not alias or mutate previous
+snapshots).
 
 ```python
 from colliderml.remote import status
@@ -98,9 +93,8 @@ raises:
 - `TimeoutError` if `timeout` seconds elapse before completion.
 - `RuntimeError` if the request ends in `failed` or `cancelled`.
 
-**Progress reporting** — pass `on_poll=` to receive a callback with the
-latest `RemoteSubmission` on every non-terminal poll. Useful for CLI
-progress lines:
+Pass `on_poll=` to invoke a callback with the latest `RemoteSubmission`
+on each non-terminal poll:
 
 ```python
 wait_for(rid, on_poll=lambda s: print(f"  state={s.state}"))
@@ -108,7 +102,7 @@ wait_for(rid, on_poll=lambda s: print(f"  state={s.state}"))
 
 ## `get_me(*, backend_url=None)` → `dict` { #get_me }
 
-Returns the authenticated user's profile. Shape (defined by the backend):
+Returns the authenticated user's profile (schema defined by the backend):
 
 ```json
 {
@@ -154,36 +148,35 @@ Properties and methods:
 - `.refresh()` → mutates in-place with the latest `status()` and
   returns `self`.
 
-The `raw` field (hidden from `repr`) stores the backend's full response
-body for forward-compatibility — new fields the backend starts sending
-show up there before they're promoted to dedicated attributes.
+The `raw` field (omitted from `repr`) stores the full backend response
+body, exposing new backend fields before they become dedicated
+attributes.
 
 ## Environment variables
 
 | Name | Meaning | Default |
 | :-- | :-- | :-- |
 | `COLLIDERML_BACKEND` | Backend base URL (overridden by `backend_url=` keyword) | `https://colliderml-backend.onrender.com` |
-| `HF_TOKEN` | HuggingFace API token | — |
-| `HUGGING_FACE_HUB_TOKEN` | Fallback HF token env var | — |
+| `HF_TOKEN` | HuggingFace API token | none |
+| `HUGGING_FACE_HUB_TOKEN` | Fallback HF token env var | none |
 
 ## Authentication
 
-The client never asks for a password. Token resolution follows this
-order, first hit wins:
+Tokens are resolved in order (no password prompts); the first hit wins:
 
 1. `HF_TOKEN` env var
 2. `HUGGING_FACE_HUB_TOKEN` env var
 3. [`huggingface_hub.get_token()`](https://huggingface.co/docs/huggingface_hub/main/en/package_reference/authentication#huggingface_hub.get_token)
-   — the modern helper (hub ≥ 0.20)
+   (hub ≥ 0.20)
 4. [`HfFolder.get_token()`](https://huggingface.co/docs/huggingface_hub/main/en/package_reference/authentication#huggingface_hub.HfFolder.get_token)
-   — legacy fallback for older hub versions
+   (legacy fallback for older hub versions)
 
-No token → `RuntimeError` with a one-line recipe for fixing it.
+If no token is found, raises `RuntimeError` with login instructions.
 
 ## See also
 
 - [Remote Simulation guide](../guide/remote-simulation.md)
-- [`colliderml.simulate`](./simulate.md) — integrated entry point that
-  drives `submit()` under the hood when `remote=True`.
-- [`colliderml.load`](./loading.md) — load per-request HF datasets
+- [`colliderml.simulate`](./simulate.md): entry point that calls
+  `submit()` when `remote=True`.
+- [`colliderml.load`](./loading.md): loads per-request HF datasets
   produced by completed runs.

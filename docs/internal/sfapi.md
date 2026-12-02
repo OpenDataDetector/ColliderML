@@ -4,19 +4,19 @@ search: false
 
 # SFAPI Runner
 
-The backend dispatches simulation jobs to **NERSC Perlmutter** via the
-[Superfacility API](https://docs.nersc.gov/services/sfapi/) (SFAPI).
-All SFAPI logic lives in `backend/app/sfapi_runner.py`.
+The backend dispatches simulation jobs to NERSC Perlmutter via the
+[Superfacility API](https://docs.nersc.gov/services/sfapi/) (SFAPI),
+implemented in `backend/app/sfapi_runner.py`.
 
 ## Submission flow
 
-1. **Estimate resources** from the request parameters:
+1. Estimate resources from request parameters:
    - `target_per_task`: 50 events for ttbar, 100 for other channels
    - `n_tasks = ceil(events / target_per_task)`, capped at 256
    - `tasks_per_node = 32` (Perlmutter CPU: 128 cores, DDSim is memory-bound)
    - `n_nodes = ceil(n_tasks / 32)`, capped at 8
 
-2. **Select queue** based on estimated wall time:
+2. Select queue from estimated wall time:
 
    | Condition | QOS | Wall time |
    | :-- | :-- | :-- |
@@ -24,11 +24,11 @@ All SFAPI logic lives in `backend/app/sfapi_runner.py`.
    | est < 2 h | `regular` | 2 h |
    | otherwise | `regular` | 4 h |
 
-3. **Render sbatch script** from `backend/app/sbatch_template.sh.j2` (Jinja2).
+3. Render the sbatch script from `backend/app/sbatch_template.sh.j2` (Jinja2).
 
-4. **Upload script** to Perlmutter scratch via SFAPI, then `submit_job()`.
+4. Upload the script to Perlmutter scratch via SFAPI and call `submit_job()`.
 
-5. **Record** `nersc_jobid` and set state to `submitted`.
+5. Record `nersc_jobid` and set state to `submitted`.
 
 ## Sbatch template
 
@@ -84,29 +84,25 @@ and uploads all Parquet files from `runs/`.
 
 A background `asyncio` task polls every `POLL_INTERVAL_SECONDS` (default 60):
 
-1. Call `job.update()` via SFAPI (run in a thread — the SFAPI client is synchronous)
-2. Track state transitions
-3. On terminal state → call `_finalise(request_id, user, slurm_state)`
+1. Call `job.update()` via SFAPI (in a thread, since the SFAPI client is synchronous).
+2. Track state transitions.
+3. On a terminal state, call `_finalise(request_id, user, slurm_state)`.
 
 Terminal SLURM states: `COMPLETED`, `FAILED`, `CANCELLED`, `TIMEOUT`, `NODE_FAIL`.
 
 ### Finalisation
 
-- **COMPLETED:** mark state `completed`, set `output_hf_repo`, reconcile credits
-  (refund overage if actual < estimated)
-- **Other terminal state:** mark state `failed`, record `error_message`, refund full charge
+- `COMPLETED`: set state to `completed`, set `output_hf_repo`, and reconcile credits (refund overage if actual < estimated).
+- Any other terminal state: set state to `failed`, record `error_message`, and refund the full charge.
 
 ## Mock mode
 
-When `SFAPI_CLIENT_ID` and `SFAPI_CLIENT_SECRET` are unset, the runner
-operates in **mock mode**:
+When `SFAPI_CLIENT_ID` and `SFAPI_CLIENT_SECRET` are unset, mock mode is active
+(default for local development and staging deploys without NERSC credentials):
 
-- Logs `"Mock submission for request {id}"`
-- Records `nersc_jobid = "mock-0"`
-- Schedules a background task that sleeps 2 s, then calls `_finalise` with `COMPLETED`
-
-This is the default for local development and staging deploys without
-NERSC credentials.
+- logs `"Mock submission for request {id}"`
+- records `nersc_jobid = "mock-0"`
+- schedules a background task that sleeps 2 s, then calls `_finalise` with `COMPLETED`
 
 ## SFAPI credentials
 

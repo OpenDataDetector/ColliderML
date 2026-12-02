@@ -1,17 +1,12 @@
 # Exploding: Event Tables → Flat Tables
 
-ColliderML stores each object collection as an **event table**:
+ColliderML stores each object collection as an event table with one row per `event_id`. Many columns are lists (one entry per particle, hit, or cell in that event).
 
-- one row per `event_id`
-- many columns are lists (one entry per particle/hit/cell in that event)
-
-The `colliderml.polars` helpers “explode” these list columns into a flat, object-as-row table.
-
-They take Polars frames and return pandas DataFrames.
+The `colliderml.polars` helpers explode these list columns from Polars frames into flat, object-as-row pandas DataFrames.
 
 ## Recommended pattern
 
-Filter to the event(s) you care about **before** exploding:
+Filter to the required events before exploding:
 
 ```python
 import polars as pl
@@ -29,7 +24,7 @@ from colliderml.polars import explode_particles
 particles_flat = explode_particles(frames["particles"])
 ```
 
-Output includes:
+Output columns:
 
 - `event_id`
 - `particle_index` (per-event row index)
@@ -45,7 +40,7 @@ hits_flat = explode_tracker_hits(frames["tracker_hits"])
 
 ## Calorimeter hits (cells + contributions)
 
-Calorimeter hits have nested contribution structure. Use:
+Calorimeter hits have nested contributions:
 
 ```python
 from colliderml.polars import explode_calo_cells_and_contribs

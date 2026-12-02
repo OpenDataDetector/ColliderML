@@ -1,18 +1,14 @@
 # Library Overview
 
-ColliderML ships a small Python library (`colliderml`) to make working with the dataset easier and more reproducible.
-
-This section documents the **library features** (CLI, local loading, and utilities). If you only need a quick download, the HuggingFace `datasets` approach in the main docs still works — but the library workflow is often more convenient for analysis.
+The `colliderml` Python package provides a CLI, local Parquet loading, physics utilities, simulation runners, and benchmark tasks. For a quick download without the library, HuggingFace `datasets` also works.
 
 ## Recommended workflow
 
-Most analysis workflows follow this pattern:
-
-- **Load** Parquet shards with the one-liner `colliderml.load(...)` — downloads on first call, then caches.
-- **Explode** event-as-row tables into flat (object-as-row) tables.
-- **Apply utilities** (pileup subsampling, decay traversal labels, calibration).
-- *(optional)* **Simulate** new events yourself when you need more data or a different channel.
-- *(optional)* **Score** your model against a built-in benchmark task.
+1. Load Parquet shards with `colliderml.load(...)` (downloads on first call, then caches).
+2. Explode event-as-row tables into flat (object-as-row) tables.
+3. Apply utilities (pileup subsampling, decay traversal labels, calibration).
+4. Optionally simulate new events for more data or another channel.
+5. Optionally score a model against a built-in benchmark task.
 
 ```python
 import colliderml
@@ -23,7 +19,7 @@ frames = colliderml.load("ttbar_pu0", tables=["particles"], max_events=200)
 particles_flat = explode_particles(frames["particles"])   # particle-as-row
 ```
 
-Power users can still reach the low-level config-driven loader directly:
+The low-level config-driven loader is also available directly:
 
 ```python
 from colliderml.core import load_tables, collect_tables
@@ -41,27 +37,28 @@ tables = load_tables(
 frames = collect_tables(tables)
 ```
 
-And when you need more events than the released dataset provides,
-generate your own:
+To generate additional events:
 
 ```python
 result = colliderml.simulate(preset="ttbar-quick")
 print(result.run_dir)   # your events, one directory per table
 ```
 
-`colliderml.load()` keeps reading the released dataset; read your own
+`colliderml.load()` always reads the released dataset; read generated
 tables from `result.run_dir` (or `result.parquet_dir` for a particle-flow
-run), see [What comes out](/guide/simulation#what-comes-out).
+run). See [What comes out](/guide/simulation#what-comes-out).
 
-## What you'll find here
+## Contents
 
-- **CLI**: unified `colliderml` command (download, simulate, balance, …)
-- **Loading**: one-line `colliderml.load()` + the config-driven `load_tables` under the hood
-- **Exploding**: event-table → flat tables (`explode_*`)
-- **Physics utilities**: pileup subsampling, decay traversal labels, calibration
-- **Simulate**: run the full simulation pipeline (local or remote)
-- **Remote (SaaS)**: HTTP client for the ColliderML backend
-- **Tasks (benchmarks)**: built-in benchmark task registry + reference baselines
-- **Benchmarks (timing)**: CI warn-only download-speed harness
+| Component | Purpose |
+| :-- | :-- |
+| CLI | Unified `colliderml` command (download, simulate, balance, …) |
+| Loading | One-line `colliderml.load()` and config-driven `load_tables` |
+| Exploding | Event-table → flat tables (`explode_*`) |
+| Physics utilities | Pileup subsampling, decay traversal labels, calibration |
+| Simulate | Full simulation pipeline, local or remote |
+| Remote (SaaS) | HTTP client for the ColliderML backend |
+| Tasks (benchmarks) | Benchmark task registry and reference baselines |
+| Benchmarks (timing) | CI warn-only download-speed harness |
 
 

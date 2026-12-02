@@ -1,17 +1,13 @@
 # Benchmark Tasks
 
-ColliderML ships a small catalogue of benchmark tasks so that every
-model can be compared on an equal footing. Each task defines:
+Each benchmark task defines a dataset (e.g. ``ttbar_pu200``), a held-out
+eval range of event IDs excluded from training, the permitted input
+tables, and a set of metrics with directions (higher-is-better or
+lower-is-better).
 
-- a **dataset** to draw events from (e.g. ``ttbar_pu200``)
-- a **held-out eval range** (event IDs) that participants must not train on
-- the **inputs** a model is allowed to see
-- a set of **metrics** with directions (higher-is-better or lower-is-better)
+For the API reference, see [`colliderml.tasks`](../library/tasks.md).
 
-This page is the conceptual tour. For the complete API, see
-[`colliderml.tasks`](../library/tasks.md).
-
-## The catalogue at a glance
+## Task catalogue
 
 | Task name | Dataset | Inputs | Primary metric | What it measures |
 | :-- | :-- | :-- | :-- | :-- |
@@ -22,7 +18,7 @@ This page is the conceptual tour. For the complete API, see
 | `tracking_small` | `ttbar_pu200` | `tracker_hits` | `trackml_eff` per tier | Tracking under a parameter budget |
 | `data_loading` | `ttbar_pu200` | `tracker_hits` | `events_per_sec_local` | Raw data loading throughput |
 
-Get the list programmatically at any time:
+List tasks in Python:
 
 ```python
 import colliderml.tasks
@@ -31,31 +27,26 @@ print(colliderml.tasks.list_tasks())
 
 ## Installing the task runner
 
-The task registry is in the base install, but the reference baselines
-(BDT for jets, IsolationForest for anomaly detection) use scikit-learn.
-Install the optional extra to get them:
+The task registry and local scoring are included in the base install.
+Install the `tasks` extra only to run the scikit-learn reference
+baselines (BDT for jets, IsolationForest for anomaly detection):
 
 ```bash
 pip install "colliderml[tasks]"
 ```
 
-You can evaluate your own predictions against a task without the
-`tasks` extra — you only need it if you want to run the shipped
-baselines verbatim.
+## Scoring contract
 
-## The scoring contract
+Each task instance exposes three methods:
 
-Every task exposes three methods on its instance:
+- `load_eval_inputs()`: returns the held-out eval data as a dict of
+  pyarrow Tables (used by inference pipelines and by the backend to run
+  baselines).
+- `validate_predictions(preds)`: raises `ValueError` on wrong columns,
+  sums, or coverage. Run locally before uploading.
+- `score(preds)`: returns ``{metric_name: value}``.
 
-1. **`load_eval_inputs()`** — returns the held-out eval data as a dict
-   of pyarrow Tables. Users call this to build their inference
-   pipeline; the backend calls it to run baselines on demand.
-2. **`validate_predictions(preds)`** — raises `ValueError` if your
-   submission has the wrong columns, sums, coverage, etc. Run this
-   locally before uploading anything.
-3. **`score(preds)`** — returns ``{metric_name: value}``.
-
-The top-level helper `colliderml.tasks.evaluate` chains the last two:
+`colliderml.tasks.evaluate` chains validation and scoring:
 
 ```python
 import colliderml.tasks
@@ -65,21 +56,20 @@ print(scores)
 # {'trackml_eff': 0.87, 'fake_rate': 0.03, 'dup_rate': 0.04, 'physics_eff_pt1': 0.92}
 ```
 
-Scoring locally downloads the truth of the whole eval range. For
-`tracking` that is the `tracker_hits` and `particles` of the last tenth of
-`ttbar_pu200`, about 150 GB. To try the workflow on a
-smaller slice, set `COLLIDERML_TRACKING_EVAL_RANGE` (for example
-`90000:90050`) before you create the task; `validate_predictions` then
-checks coverage of that range instead.
+Local scoring downloads truth tables for the full eval range. For
+`tracking`, that is `tracker_hits` and `particles` for the last tenth of
+`ttbar_pu200` (about 150 GB). To test on a smaller slice, set
+`COLLIDERML_TRACKING_EVAL_RANGE` (e.g. `90000:90050`) before creating
+the task; `validate_predictions` then checks coverage of that range.
 
-## Eval splits — "what can I train on?"
+## Eval splits
 
-Each task withholds a range of event IDs (``eval_event_range``) for
-scoring. A valid submission covers *at least half* of that range —
-partial submissions are allowed so users can iterate quickly, but full
-coverage is required to win a credit award on the leaderboard.
+Each task withholds an event ID range (``eval_event_range``) for scoring.
+A valid submission must cover at least half of that range (allowing
+partial submissions during iteration), while leaderboard credit awards
+require full coverage.
 
-Use the task's own `load()` helper to pull just the eval events:
+Load the eval events with `load()`:
 
 ```python
 task = colliderml.tasks.get("tracking")
@@ -87,14 +77,12 @@ hits = task.load(tables=["tracker_hits"], event_range=task.eval_event_range)
 # hits["tracker_hits"] is a pyarrow Table with events 90_000..100_000
 ```
 
-For training, load the complement — events *outside* the eval range.
-The loader is explicit enough that "this data is safe to train on" is
-easy to enforce in your own pipeline.
+Train only on events outside `eval_event_range`.
 
 ## Submitting to the leaderboard
 
-Local evaluation gives you a preview. To earn credits and appear on
-the public leaderboard, submit to the backend:
+To earn credits and appear on the public leaderboard, submit predictions
+to the backend:
 
 ```python
 import colliderml.tasks
@@ -105,15 +93,14 @@ print(result["credits_earned"]) # non-zero if you beat a previous best
 ```
 
 Submission requires the `remote` extra (for `requests`) and a
-HuggingFace token — see
-[Remote Simulation](./remote-simulation.md#prerequisites) for auth
-setup. The backend re-scores your submission against its held-out
-truth set (which is *not* bundled with the library, so you can't
-overfit on it) and awards credits on new bests.
+HuggingFace token (see
+[Remote Simulation](./remote-simulation.md#prerequisites)). The backend
+re-scores submissions against a held-out truth set not bundled with the
+library and awards credits for new best scores.
 
-## Running the reference baselines
+## Reference baselines
 
-Each task ships a simple reference baseline you can run as a module:
+Run each task's reference baseline as a Python module:
 
 ```bash
 # CKF baseline for the tracking task: converts the tracks table of a
@@ -131,27 +118,23 @@ python -m colliderml.tasks.anomaly.baselines.isoforest \
     --output iso_preds.parquet
 ```
 
-The BDT and IsolationForest baselines use scikit-learn; the CKF
-baseline only needs a completed pipeline run, which you can produce
-with `colliderml simulate` (see [Local Simulation](./simulation.md)).
+The BDT and IsolationForest baselines require scikit-learn. The CKF
+baseline requires a completed `colliderml simulate` run (see
+[Local Simulation](./simulation.md)).
 
 ## Systems tasks vs. physics tasks
 
-The first three tasks (`tracking`, `jets`, `anomaly`) are **physics
-tasks** — they measure the quality of a model's output against truth.
+The physics tasks (`tracking`, `jets`, `anomaly`) score model output
+against truth. The systems tasks (`tracking_latency`, `tracking_small`,
+`data_loading`) measure wall-clock time, parameter count, and I/O
+throughput. Accuracy alone does not determine deployability: a 10 GB
+transformer cannot replace a 10 kB network achieving 95% of its score at
+collider trigger latencies.
 
-The last three (`tracking_latency`, `tracking_small`, `data_loading`)
-are **systems tasks** — they measure operational properties (wall-clock
-time, parameter count, I/O throughput). Systems tasks exist because
-the best scientific model is not always the most useful: a 10 GB
-transformer that wins the tracking leaderboard is worse than a 10 kB
-network that hits 95% of its score if you actually have to deploy it
-at collider trigger latencies.
+## See also
 
-## What's next
-
-- Browse the [API reference](../library/tasks.md) for every function signature
-- Read about [remote simulation](./remote-simulation.md) to generate training data
-- Check the live [Leaderboard](https://huggingface.co/spaces/murnanedaniel/colliderml-leaderboard)
-  (deployed from this repo's `spaces/leaderboard/`)
-- Open a PR to add a new task or baseline — contributors earn credits!
+- [API reference](../library/tasks.md): function signatures
+- [Remote simulation](./remote-simulation.md): generating training data
+- [Leaderboard](https://huggingface.co/spaces/murnanedaniel/colliderml-leaderboard)
+  (deployed from `spaces/leaderboard/`)
+- New tasks or baselines can be added via PR (contributors earn credits).

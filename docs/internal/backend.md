@@ -4,7 +4,7 @@ search: false
 
 # Backend Service
 
-The ColliderML backend is a **FastAPI** application that accepts simulation requests, manages user credits, dispatches jobs to NERSC Perlmutter via the Superfacility API, and hosts benchmark leaderboards.
+FastAPI service handling simulation requests, user credits, NERSC Perlmutter job dispatch via the Superfacility API, and benchmark leaderboards.
 
 Source: `colliderml-production/backend/`
 
@@ -51,7 +51,7 @@ Require `X-Admin-Token: <shared-secret>` header.
 
 | Method | Path | Purpose |
 | :-- | :-- | :-- |
-| `POST` | `/admin/freeze?frozen={bool}` | Kill switch — pause all new submissions |
+| `POST` | `/admin/freeze?frozen={bool}` | Kill switch: pause all new submissions |
 | `POST` | `/admin/grant` | Grant/deduct credits: `{hf_username, delta, reason}` |
 | `POST` | `/admin/ban` | Ban/unban a user: `{hf_username, banned}` |
 | `GET` | `/admin/usage?limit=20` | Top users by node-hours this month |
@@ -73,8 +73,6 @@ Require `X-Admin-Token: <shared-secret>` header.
 
 ## Database schema
 
-Six core tables, one view:
-
 ### `users`
 
 | Column | Type | Notes |
@@ -89,7 +87,7 @@ Six core tables, one view:
 
 ### `credit_transactions`
 
-Append-only ledger. Every credit movement is recorded.
+Append-only credit ledger.
 
 | Column | Type | Notes |
 | :-- | :-- | :-- |
@@ -120,7 +118,7 @@ Append-only ledger. Every credit movement is recorded.
 | `error_message` | text | |
 | `created_at`, `updated_at` | timestamptz | |
 
-Unique constraint on `config_hash` where state in `(queued, submitted, running, completed)` — prevents duplicate in-flight requests.
+A unique constraint on `config_hash` for states `(queued, submitted, running, completed)` prevents duplicate in-flight requests.
 
 ### `global_config`
 
@@ -149,14 +147,14 @@ Aggregates `node_hours` and `n_requests` per user for the current calendar month
 1. Extract `Authorization: Bearer <token>` header
 2. Verify against `https://huggingface.co/api/whoami-v2`
 3. First sign-in: create user row, grant `seed_credits`, record `signup` transaction
-4. Check `banned` flag — reject with 403 if true
+4. Reject with 403 if `banned` is true
 5. Update `last_seen_at`, return user dict
 
 ## Credit system
 
-**Unit:** 1 credit = 1 node-hour on Perlmutter CPU queue.
+Unit: 1 credit = 1 node-hour on the Perlmutter CPU queue.
 
-**Cost formula:**
+Cost formula:
 ```
 base_seconds = channel_base[channel]   # 5s–90s per event
 pileup_factor = 1 + pileup / 50
@@ -164,7 +162,7 @@ overhead = madgraph_overhead[channel]   # 0 or 300s
 node_hours = (overhead + base_seconds * events * pileup_factor) / 3600
 ```
 
-**Pre-submission gates** (checked in order):
+Pre-submission gates (checked in order):
 1. Banned? → 403
 2. Frozen? → 503
 3. Burst: ≥10 submissions in 5 min → 429
@@ -173,9 +171,9 @@ node_hours = (overhead + base_seconds * events * pileup_factor) / 3600
 6. Balance: `credits < est` → 402
 7. Atomic deduction inside a database transaction
 
-**Refunds:** Automatic on submission failure, job failure, or over-estimation (reconciliation).
+Refunds are automatic on submission failure, job failure, or over-estimation (reconciliation).
 
-**Earning credits:**
+Earning credits:
 - Beat a leaderboard metric: 30–50 credits per metric
 - Reproduce a submission (within 2%): 20 credits
 - GitHub PR merged with recognized labels: 10–200 credits
