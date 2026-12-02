@@ -172,7 +172,13 @@ def _install_simulate_stubs(
     monkeypatch.setattr(api_mod, "pull_image", fake_pull_image)
     monkeypatch.setattr(api_mod, "clone_colliderml_production", fake_clone)
     monkeypatch.setattr(api_mod, "generate_stage_manifest", fake_generate_stage_manifest)
+    def fake_use_prebuilt_process(manifest: List[Dict[str, str]], **kwargs: Any):
+        captured["prebuilt"] = kwargs
+        return manifest, None
+
     monkeypatch.setattr(api_mod, "run_pipeline", fake_run_pipeline)
+    monkeypatch.setattr(api_mod, "use_prebuilt_process", fake_use_prebuilt_process)
+    monkeypatch.setattr(api_mod, "runtime_settings", lambda rt: api_mod.RuntimeSettings())
     return captured
 
 
@@ -199,6 +205,52 @@ def test_simulate_local_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert captured["pull_image"], "pull_image should have been called"
     assert captured["run_pipeline"], "run_pipeline should have been called"
     assert captured["run_pipeline"][0]["run_id"] == "0"
+
+
+def test_threads_default_follows_the_cpus_and_the_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api_mod.os, "sched_getaffinity", lambda pid: set(range(256)), raising=False)
+    assert api_mod.default_threads(10) == api_mod.MAX_DEFAULT_THREADS
+    assert api_mod.default_threads(3) == 3
+    assert api_mod.default_threads(1) == 2
+    monkeypatch.setattr(api_mod.os, "sched_getaffinity", lambda pid: {0}, raising=False)
+    assert api_mod.default_threads(10) == 2
+    monkeypatch.setattr(api_mod.os, "sched_getaffinity", lambda pid: set(range(6)), raising=False)
+    assert api_mod.default_threads(100) == 6
+
+
+def test_simulate_passes_the_default_threads_and_the_prebuilt_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    used = {}
+
+    def fake_overrides(manifest, **kwargs):
+        used.update(kwargs)
+        return manifest
+
+    monkeypatch.setattr(api_mod, "_apply_runtime_overrides", fake_overrides)
+    monkeypatch.setattr(api_mod, "default_threads", lambda events: 6)
+    simulate(channel="ttbar", events=10, output_dir=tmp_path / "a", quiet=True)
+    assert captured["prebuilt"]["channel"] == "ttbar"
+    assert captured["prebuilt"]["output_dir"] == (tmp_path / "a").resolve()
+    assert used["threads"] == 6
+    del captured["prebuilt"]
+    simulate(channel="ttbar", events=10, output_dir=tmp_path / "b", quiet=True, prebuilt_madgraph=False, threads=3)
+    assert "prebuilt" not in captured
+    assert used["threads"] == 3
+
+
+def test_too_few_showered_events_stop_the_run_after_madgraph(tmp_path: Path) -> None:
+    import gzip
+
+    path = tmp_path / "events.hepmc.gz"
+    with gzip.open(path, "wb") as fh:
+        fh.write(b"E 0 1 1\nE 1 1 1\n")
+    api_mod._check_hard_scatter_events(path, 2)
+    with pytest.raises(RuntimeError, match="2 showered events"):
+        api_mod._check_hard_scatter_events(path, 3)
+    with pytest.raises(RuntimeError, match="0 showered events"):
+        api_mod._check_hard_scatter_events(tmp_path / "missing.hepmc.gz", 3)
 
 
 def test_simulate_with_preset_applies_defaults(
@@ -598,6 +650,39 @@ class TestRuntimeOverrides:
         assert yaml.safe_load(_host_path(tmp_path / "out", new[0]["config_path"]).read_text()) == {
             "events": 3, "threads": 8, "processes": 5,
         }
+
+    def test_overlay_oversamples_a_merged_generator(self, tmp_path: Path) -> None:
+        import yaml
+
+        from colliderml.simulate.api import _apply_runtime_overrides
+
+        (tmp_path / "mg.yaml").write_text(yaml.safe_dump({"events": 10, "events_factor": 4, "events_margin": 10}))
+        (tmp_path / "py.yaml").write_text(yaml.safe_dump({"events": 10}))
+        new = _apply_runtime_overrides(
+            [{"stage": "madgraph_generation", "config_path": "mg.yaml"},
+             {"stage": "pythia_generation", "config_path": "py.yaml"}],
+            prod_root=tmp_path, output_dir=tmp_path / "out", run_id="0", events=7, pileup=0, seed=1,
+        )
+        mg, py = (yaml.safe_load(_host_path(tmp_path / "out", m["config_path"]).read_text()) for m in new)
+        assert mg["events"] == 38 and py["events"] == 7
+
+    def test_overlay_refuses_a_fractional_events_factor(self, tmp_path: Path) -> None:
+        import yaml
+
+        from colliderml.simulate.api import _apply_runtime_overrides
+
+        (tmp_path / "mg.yaml").write_text(yaml.safe_dump({"events": 10, "events_factor": 2.5}))
+        (tmp_path / "margin.yaml").write_text(yaml.safe_dump({"events": 10, "events_margin": 7}))
+        new = _apply_runtime_overrides(
+            [{"stage": "madgraph_generation", "config_path": "margin.yaml"}],
+            prod_root=tmp_path, output_dir=tmp_path / "o1", run_id="0", events=3, pileup=0, seed=1,
+        )
+        assert yaml.safe_load(_host_path(tmp_path / "o1", new[0]["config_path"]).read_text())["events"] == 10
+        with pytest.raises(ValueError, match="whole number"):
+            _apply_runtime_overrides(
+                [{"stage": "madgraph_generation", "config_path": "mg.yaml"}],
+                prod_root=tmp_path, output_dir=tmp_path / "out", run_id="0", events=3, pileup=0, seed=1,
+            )
 
     @pytest.mark.parametrize("run_id,expected", [
         ("0", "/output/runs/all/0/events.hepmc.gz"),

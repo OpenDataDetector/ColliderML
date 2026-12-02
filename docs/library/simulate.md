@@ -22,6 +22,7 @@ colliderml.simulate(
     particle_flow: bool | None = None,
     threads: int | None = None,
     pandora_processes: int | None = None,
+    prebuilt_madgraph: bool = True,
     remote: bool = False,
     run_id: str = "0",
     prod_root: str | Path | None = None,
@@ -42,7 +43,7 @@ Runs the full pipeline for one (channel, events, pileup) configuration.
   pass any subset (e.g. `pileup=40`) to modify a preset.
 - `output_dir`: defaults to
   `./colliderml_output/<channel>_pu<pileup>_<events>evt/`.
-- `seed`: forwarded to every stage. With the two-thread default, runs
+- `seed`: forwarded to every stage. With more than one thread, runs
   with the same seed are not always identical. Of four `ttbar-pflow-quick`
   runs with seed 42, three gave identical tables; one had the same
   generator output (`merged_events.hepmc3`) but differed from Geant4 on.
@@ -55,10 +56,17 @@ Runs the full pipeline for one (channel, events, pileup) configuration.
   preset's value, or `False` without a preset. See
   [Local Simulation](../guide/simulation.md#run-the-full-chain).
 - `threads`, `pandora_processes`: Geant4/ACTS thread count and concurrent
-  Pandora processes. `threads` defaults to 2 (the minimum; with one thread
-  the pinned sim image's Geant4 step writes every event twice);
+  Pandora processes. `threads` defaults to the CPUs available to the
+  process, at most 8 and at most one per event, and is at least 2 (with one
+  thread the pinned sim image's Geant4 step writes every event twice);
   `pandora_processes` defaults to 1. One Pandora process uses about 2 GB
   without pile-up and about 6 GB at pile-up 200.
+- `prebuilt_madgraph`: when `True` (the default), downloads the ttbar
+  MadGraph process compiled in the pinned sim image and skips the MadGraph
+  Init stage. It applies only with the pinned sim image and the init config
+  and build scripts the process was built from; otherwise, or if the
+  download fails, the run compiles the process. `False` always compiles it,
+  which takes hours for the merged ttbar process.
 - `remote`: when `True`, submits to the SaaS backend instead of running
   locally. Requires `pip install "colliderml[remote]"` and a HuggingFace
   token; see [`colliderml.remote`](./remote.md).
@@ -187,6 +195,12 @@ print(cfg.production_ref, cfg.sim_image, cfg.reco_image)
 | `sim_image` | `COLLIDERML_SIM_IMAGE` | `image=` / `--image` |
 | `reco_image` | `COLLIDERML_RECO_IMAGE` | `reco_image=` / `--reco-image` |
 
+The same file lists, under `madgraph_processes`, the MadGraph processes
+compiled in the pinned sim image: a download URL, the sha256 of the file,
+and the init config it was built from with that file's sha256. The file is
+kept in `<cache>/simulate/madgraph/<sha256>.tgz`. `cfg.madgraph_processes`
+holds them as `MadGraphProcess` entries.
+
 ## Auto-cloning the production repo
 
 The pipeline scripts, YAML stage configs, and container bootstrap script
@@ -223,6 +237,7 @@ Exported from `colliderml.simulate.docker`:
 | Function | Purpose |
 | :-- | :-- |
 | `get_container_runtime()` | Return `"docker"`, `"podman-hpc"` or `"podman"`, whichever is found first in that order; raise `ContainerRuntimeError` if none is installed. |
+| `runtime_settings(runtime)` | The extra options the runtime needs on this host, with the reason for each (`RuntimeSettings`). Empty for Docker. For Podman: `--security-opt label=disable` with SELinux, `--network host` when rootless Podman cannot open `/dev/net/tun`, `--storage-opt <driver>.ignore_chown_errors=true` without a subordinate UID range, and `--root`/`--runroot` under `$COLLIDERML_CONTAINER_STORAGE`. |
 | `check_runtime_available(runtime=None)` | Verify the runtime daemon is reachable (`runtime info`). |
 | `check_image_available(image, *, runtime=None)` | Return `True` iff the image is already pulled locally. |
 | `pull_image(image=None, *, interactive=True, runtime=None)` | Pull the image (default: the pinned sim image), prompting before the download when running on a tty. Unpacked, the sim image is 6 GB and the reco image 27 GB. |

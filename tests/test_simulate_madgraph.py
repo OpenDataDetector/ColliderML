@@ -1,0 +1,178 @@
+"""Unit tests for :mod:`colliderml.simulate.madgraph` (compiled MadGraph processes)."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Dict, List
+
+import pytest
+import yaml
+
+from colliderml.simulate import madgraph as mg_mod
+from colliderml.simulate.config import MadGraphProcess, load_pipeline_config
+
+INIT = "configs_development/docker_test/ttbar/madgraph_init_config.yaml"
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _setup(tmp_path: Path, payload: bytes = b"compiled process") -> tuple:
+    prod = tmp_path / "prod"
+    init = prod / INIT
+    init.parent.mkdir(parents=True)
+    init.write_text(yaml.safe_dump({"campaign": "docker_test", "dataset": "ttbar", "version": "v1",
+                                    "common": {"output_base_dir": "/output"}}))
+    source = tmp_path / "published.tgz"
+    source.write_bytes(payload)
+    builder = prod / "scripts" / "simulation" / "madgraph_init.py"
+    builder.parent.mkdir(parents=True)
+    builder.write_text("# builder\n")
+    process = MadGraphProcess(url=source.as_uri(), sha256=_sha(payload), size=len(payload), init_config=INIT,
+                              init_config_sha256=_sha(init.read_bytes()),
+                              build_inputs={"scripts/simulation/madgraph_init.py": _sha(builder.read_bytes())})
+    manifest: List[Dict[str, str]] = [
+        {"stage": "madgraph_init", "config_path": INIT},
+        {"stage": "madgraph_generation", "config_path": "g.yaml"},
+    ]
+    return prod, process, manifest
+
+
+def _use(tmp_path: Path, prod: Path, process: MadGraphProcess, manifest, **kw):
+    args = dict(channel="ttbar", processes={"ttbar": process}, prod_root=prod, output_dir=tmp_path / "out",
+                cache_dir=tmp_path / "cache", sim_image="sim@1", pinned_sim_image="sim@1", quiet=True)
+    args.update(kw)
+    return mg_mod.use_prebuilt_process(manifest, **args)
+
+
+def test_compiled_process_replaces_the_init_stage(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    new, reason = _use(tmp_path, prod, process, manifest)
+    assert reason is None
+    assert [m["stage"] for m in new] == ["madgraph_generation"]
+    placed = tmp_path / "out" / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz"
+    assert placed.read_bytes() == b"compiled process"
+    assert (tmp_path / "cache" / f"{process.sha256}.tgz").is_file()
+    # second run: from the cache, even with the source gone
+    (tmp_path / "published.tgz").unlink()
+    new, reason = _use(tmp_path, prod, process, manifest, output_dir=tmp_path / "out2")
+    assert reason is None and len(new) == 1
+
+
+@pytest.mark.parametrize("change", ["image", "config", "builder", "channel"])
+def test_init_stage_stays_when_the_process_does_not_apply(tmp_path: Path, change: str) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    kw = {}
+    if change == "image":
+        kw["sim_image"] = "sim@2"
+    elif change == "config":
+        (prod / INIT).write_text((prod / INIT).read_text() + "mg_generate_command: other\n")
+    elif change == "builder":
+        (prod / "scripts/simulation/madgraph_init.py").write_text("# changed builder\n")
+    else:
+        kw["processes"] = {}
+    new, reason = _use(tmp_path, prod, process, manifest, **kw)
+    assert new == manifest and reason
+    assert not (tmp_path / "cache").exists()
+
+
+def test_a_corrupt_download_falls_back_to_compiling(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    (tmp_path / "published.tgz").write_bytes(b"truncated")
+    new, reason = _use(tmp_path, prod, process, manifest)
+    assert new == manifest and "could not be downloaded" in reason
+    assert "expected" in capsys.readouterr().err
+    assert list((tmp_path / "cache").iterdir()) == []
+
+
+def test_a_download_larger_than_pinned_stops(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    (tmp_path / "published.tgz").write_bytes(b"compiled process" + b"x" * (3 << 20))
+    new, reason = _use(tmp_path, prod, process, manifest)
+    assert new == manifest and reason
+    assert list((tmp_path / "cache").iterdir()) == []
+
+
+def test_a_broken_transfer_falls_back_and_leaves_no_partial_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.client
+
+    class Broken:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, n):
+            raise http.client.IncompleteRead(b"comp")
+
+    prod, process, manifest = _setup(tmp_path)
+    monkeypatch.setattr(mg_mod.urllib.request, "urlopen", lambda url, timeout: Broken())
+    new, reason = _use(tmp_path, prod, process, manifest)
+    assert new == manifest and reason
+    assert list((tmp_path / "cache").iterdir()) == []
+
+
+def test_links_in_the_output_tree_are_not_followed(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "docker_test").symlink_to(elsewhere)
+    with pytest.raises(mg_mod.UnsafeOutputError, match="not a plain directory"):
+        _use(tmp_path, prod, process, manifest)
+    assert list(elsewhere.iterdir()) == []
+
+    # a link at the file itself is replaced, not written through
+    out2 = tmp_path / "out2"
+    (out2 / "docker_test" / "ttbar" / "v1").mkdir(parents=True)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    (out2 / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz").symlink_to(victim)
+    new, reason = _use(tmp_path, prod, process, manifest, output_dir=out2)
+    assert reason is None
+    placed = out2 / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz"
+    assert not placed.is_symlink() and placed.read_bytes() == b"compiled process"
+    assert victim.read_text() == "keep"
+
+
+def test_another_process_in_the_output_directory_is_left_alone(tmp_path: Path) -> None:
+    prod, process, manifest = _setup(tmp_path)
+    placed = tmp_path / "out" / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz"
+    placed.parent.mkdir(parents=True)
+    placed.write_bytes(b"compiled process")  # the same process, another copy
+    assert _use(tmp_path, prod, process, manifest)[1] is None
+    placed.write_bytes(b"a process built elsewhere")
+    with pytest.raises(mg_mod.UnsafeOutputError, match="another MadGraph process"):
+        _use(tmp_path, prod, process, manifest)
+    assert placed.read_bytes() == b"a process built elsewhere"
+
+
+def test_count_hepmc_events(tmp_path: Path) -> None:
+    import gzip
+
+    path = tmp_path / "events.hepmc.gz"
+    with gzip.open(path, "wb") as fh:
+        fh.write(b"HepMC::Version 3\nE 0 1 2\nP 1\nE 1 1 2\nP 1\nEnd\n")
+    assert mg_mod.count_hepmc_events(path) == 2
+
+
+def test_channel_without_init_stage_is_untouched(tmp_path: Path) -> None:
+    manifest = [{"stage": "pythia_generation", "config_path": "p.yaml"}]
+    assert mg_mod.use_prebuilt_process(
+        manifest, channel="higgs_portal", processes={}, prod_root=tmp_path, output_dir=tmp_path,
+        cache_dir=tmp_path, sim_image="a", pinned_sim_image="a") == (manifest, None)
+
+
+def test_pinned_config_lists_a_ttbar_process_built_in_the_pinned_image() -> None:
+    pinned = load_pipeline_config(environ={})
+    process = pinned.madgraph_processes["ttbar"]
+    assert process.url.startswith("https://")
+    assert len(process.sha256) == 64 and len(process.init_config_sha256) == 64
+    assert process.init_config == INIT
+    assert process.size > 0 and process.build_inputs

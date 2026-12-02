@@ -33,10 +33,10 @@ a shared cluster. To hand the work to the ColliderML backend instead, see
 
 | | |
 | :-- | :-- |
-| Software | Python 3.10 or newer, `git`, and Docker, Podman or `podman-hpc` (see [HPC systems](#on-an-hpc-system-with-podman-hpc)) |
+| Software | Python 3.10 or newer, `git`, and Docker, Podman or `podman-hpc` (see [HPC systems](#on-an-hpc-system-with-podman-hpc) and [CERN lxplus](#on-cern-lxplus)) |
 | CPU | x86-64 with AVX2. ARM machines, Apple Silicon included, are not supported |
-| Disk | About 40 GB with particle flow: the two images take 6 GB and 27 GB once unpacked, the Geant4 data 2 GB, and ten events without pile-up 0.4 GB. Tracking only: about 9 GB |
-| Memory | In ten events without pile-up the largest process used 2.2 GB. Pile-up needs much more, see [below](#more-events-more-pile-up) |
+| Disk | About 40 GB with particle flow: the two images take 6 GB and 27 GB once unpacked, the Geant4 data 2 GB, the compiled MadGraph process 0.4 GB, and ten events without pile-up 0.5 GB. Tracking only: about 10 GB |
+| Memory | In ten events without pile-up the largest process used 3.3 GB (Geant4 with 8 threads; 2.2 GB with 2). Pile-up needs much more, see [below](#more-events-more-pile-up) |
 | Network | For the first run, to download the images, the pipeline code and the Geant4 data. Later runs reuse the local copies |
 
 The timings and memory numbers on this page come from one machine (a node of
@@ -50,7 +50,8 @@ pip install "colliderml[sim]"
 ```
 
 Particle flow needs `colliderml` 0.5.0 or later: `colliderml list-presets`
-must show `ttbar-pflow-quick`.
+must show `ttbar-pflow-quick`. The download of the compiled MadGraph process
+and the Podman settings below need 0.5.1.
 
 ## Run the full chain
 
@@ -71,14 +72,15 @@ This runs ten ttbar events without pile-up. The stages are printed as they
 run, each followed by its own log (not shown here):
 
 ```
+Downloading the compiled MadGraph process (382 MB) from https://github.com/...
 Running ttbar pipeline (10 events, pileup=0, particle flow) ...
-  [1/9] MadGraph Init ...
-  [1/9] MadGraph Init — done
-  [2/9] MadGraph Generation ...
-  [2/9] MadGraph Generation — done
+  [1/8] MadGraph Generation ...
+  [1/8] MadGraph Generation: done
+  [2/8] Pythia Generation ...
+  [2/8] Pythia Generation: done
   ...
-  [9/9] Parquet Packaging ...
-  [9/9] Parquet Packaging — done
+  [8/8] Parquet Packaging ...
+  [8/8] Parquet Packaging: done
 Done. Output: /path/to/ttbar_pflow/runs/0
   digi_provenance.json (0.0 MB)
   edm4hep.root (41.9 MB)
@@ -88,7 +90,7 @@ Tables: /path/to/ttbar_pflow/parquet
   ...
 ```
 
-The stages in between are Pythia Generation, Detector Simulation,
+The stages in between are Detector Simulation,
 Digitization & Reconstruction, Truth Particle Tables, Calorimeter
 Digitization & Particle Flow, and Calorimeter & Particle Flow Tables. The
 logs of Detector Simulation and Digitization & Reconstruction contain
@@ -103,46 +105,90 @@ For tracking only, leave out particle flow:
 colliderml simulate --preset ttbar-quick --output ./ttbar_tracks
 ```
 
-This stops after stage 5 and does not need the reconstruction image.
+This stops after Digitization & Reconstruction and does not need the
+reconstruction image.
 
 ## What happens on the first run
 
 1. The container runtime is detected: `docker`, then `podman-hpc`, then
-   `podman`. `--runtime` (or `runtime=`) chooses one.
+   `podman`. `--runtime` (or `runtime=`) chooses one. For Podman, also
+   when it is installed as `docker`, the options this host needs are chosen
+   and printed (see [Podman settings](#podman-settings)).
 2. You are asked before each image is pulled. In a non-interactive session
    the pull goes ahead.
 3. The pipeline code (`colliderml-production`) is cloned into
    `~/.cache/colliderml/simulate/`, at the version this release of the
    library is pinned to.
-4. The Geant4 physics data (about 2 GB) is downloaded into the same cache.
-5. The stages run, and a `SimulationResult` with the output paths is returned.
+4. For ttbar, the MadGraph process compiled in the pinned sim image (382 MB)
+   is downloaded into the same cache and checked against its sha256. The
+   MadGraph Init stage, which compiles it, is then skipped.
+5. The Geant4 physics data (about 2 GB) is downloaded into the same cache.
+6. The stages run, and a `SimulationResult` with the output paths is returned.
 
-Steps 2 to 4 happen once; later runs start with the stages.
+Steps 2 to 5 happen once; later runs start with the stages.
+
+The compiled process is used only with the pinned sim image and the pinned
+pipeline code. With another image (`--image`), a changed MadGraph config, or
+when the download fails, the run compiles the process itself; for the
+merged ttbar process that takes hours. `--build-madgraph`
+(`prebuilt_madgraph=False`) compiles it in any case.
 
 ## How long it takes
 
-`ttbar-pflow-quick` uses two threads for Geant4 and ACTS and one Pandora
-process. We ran it with the images already pulled and an empty cache, so the
-whole-run time includes the clone of the pipeline code and the Geant4 data
-download:
+We ran `ttbar-pflow-quick` on a Perlmutter CPU node (128 cores) with the
+images already pulled. The first run started with an empty cache, so its
+whole-run time includes the clone of the pipeline code and the downloads of
+the MadGraph process and the Geant4 data. The 0.5.0 column is the same
+preset with `colliderml` 0.5.0, which compiled the MadGraph process, used
+two threads and generated ttbar without extra jets:
 
-| Stage | Wall time | Largest process |
+| Stage | 0.5.0 | 0.5.1 | Largest process (0.5.1) |
+| :-- | --: | --: | --: |
+| MadGraph Init | 4 min 50 s | downloaded | |
+| MadGraph Generation | 14 s | 50 s | 1.2 GB |
+| Pythia Generation | under 1 s | under 1 s | 0.3 GB |
+| Detector Simulation | 2 min 18 s | 1 min 18 s | 3.3 GB |
+| Digitization & Reconstruction | 13 s | 14 s | 2.6 GB |
+| Truth Particle Tables | 2 s | 2 s | 0.4 GB |
+| Calorimeter Digitization & Particle Flow | 13 s | 14 s | 2.1 GB |
+| Calorimeter & Particle Flow Tables | 4 s | 5 s | 0.5 GB |
+| Parquet Packaging | 2 s | 2 s | 0.6 GB |
+| Whole run, first run in a new cache | 10 min 52 s | 5 min 34 s | |
+| Whole run, second run | | 4 min 17 s | |
+
+With 0.5.1, Geant4 and ACTS used 8 threads. On the same events with two
+threads, Detector Simulation took 2 min 39 s. MadGraph Generation takes
+longer than in 0.5.0 because it generates 50 events of the merged process
+for the ten that are kept, and compiles its shower interface in every run.
+It uses every core it finds; with 16 it took the same time on this node.
+
+On lxplus the same preset took the times below, each the first run in a
+new cache. The 16 cores of the node were shared with other users; the load
+average was between 10 and 17 during the 0.5.1 run:
+
+| Stage | 0.5.0 | 0.5.1 |
 | :-- | --: | --: |
-| MadGraph Init | 4 min 50 s | 1.2 GB |
-| MadGraph Generation | 14 s | 0.4 GB |
-| Pythia Generation | under 1 s | 0.3 GB |
-| Detector Simulation | 2 min 18 s | 2.2 GB |
-| Digitization & Reconstruction | 13 s | 1.7 GB |
-| Truth Particle Tables | 2 s | 0.4 GB |
-| Calorimeter Digitization & Particle Flow | 13 s | 2.0 GB |
-| Calorimeter & Particle Flow Tables | 4 s | 0.4 GB |
-| Parquet Packaging | 2 s | 0.7 GB |
-| Whole run, first run in a new cache | 10 min 52 s | |
+| MadGraph Init | 8 min 14 s | downloaded |
+| MadGraph Generation | 44 s | 1 min 40 s |
+| Pythia Generation | 18 s | 8 s |
+| Detector Simulation | 4 min 27 s | 2 min 19 s |
+| Digitization & Reconstruction | 38 s | 31 s |
+| Truth Particle Tables | 7 s | 3 s |
+| Calorimeter Digitization & Particle Flow | 2 min 45 s | 44 s |
+| Calorimeter & Particle Flow Tables | 35 s | 29 s |
+| Parquet Packaging | 6 s | 5 s |
+| Whole run | 23 min 13 s | 10 min 26 s |
 
-MadGraph Init compiles and integrates the NLO process. Its cost does not
-depend on the number of events, so it is close to half of a ten-event run and a small
-part of a large one. It uses every core it finds (128 on the test machine),
-so expect it to take longer on a laptop.
+Times on lxplus vary between runs. Two earlier 0.5.1 runs on the same node
+took 24 and 17 minutes, the second with the cache already filled. Apart from the stages, a
+first run spends about 6 minutes inside the first container on the Geant4
+data, and every stage spends half a minute to a minute starting its
+container and setting up its environment, against about 10 s on Perlmutter.
+
+Most of the Pandora stage there is the start-up of ROOT in the
+reconstruction image. Right after the image was pulled, one `podio-dump` in
+a fresh container took 67 s on lxplus, against about 1 s on Perlmutter. Once
+the image files were in the page cache it took 9 s.
 
 Wall time and peak memory of every stage of your own run are written to
 `<output>/pipeline_timing.csv`.
@@ -173,9 +219,11 @@ ttbar_pflow/
 A tracking-only run has `particles`, `tracker_simhits`, `tracker_hits`,
 `tracks` and `truth_tracks`, in `runs/0/`.
 
-For ten events without pile-up the tables take 17 MB, the intermediate
-files 173 MB and the MadGraph process 230 MB. Only `parquet/` is needed for
-analysis.
+For ten events without pile-up the tables take 21 MB and the intermediate
+files 207 MB. The MadGraph process in `docker_test/` is 382 MB; where the
+cache and the output directory are on the same file system it is a hard
+link to the cached copy and takes no extra space. Only `parquet/` is needed
+for analysis.
 
 Each table has one row per event. Every column except `event_id` is a list
 with one entry per object. The tables are linked by ids within an event:
@@ -224,20 +272,20 @@ Our test run printed (momenta in GeV):
 
 ```
    event_id  n_pfos  n_charged      pt_sum  n_tracks
-0         0     199         28  286.083862        29
-1         1     232         56  345.497101        56
-2         2     236         46  314.021729        46
-3         3     120         28  419.020050        28
-4         4     204         47  350.671509        48
-5         5     204         50  328.044983        51
-6         6     276         66  531.719971        66
-7         7     283         64  474.373596        64
-8         8     206         38  389.224915        38
-9         9     187         32  378.065125        33
+0         0     139         31  234.791534        31
+1         1     187         39  382.279114        40
+2         2     211         48  377.914673        48
+3         3     217         54  518.759644        54
+4         4     321         81  622.030640        81
+5         5     157         32  450.205750        32
+6         6     305         57  490.829987        57
+7         7     378         69  460.114014        69
+8         8     246         73  502.422729        74
+9         9     174         41  378.212830        41
 ```
 
 A second run with the same seed can print different numbers: the Geant4
-step with two threads is not always reproducible (see `seed` in the
+step with more than one thread is not always reproducible (see `seed` in the
 [Simulate API](../library/simulate.md)).
 
 `SimulationResult.tables()` returns the same files by table name.
@@ -250,7 +298,8 @@ colliderml simulate --channel ttbar --particle-flow \
     --output ./ttbar_100
 ```
 
-`--threads` sets the Geant4 and ACTS threads (2 or more). `--pandora-processes`
+`--threads` sets the Geant4 and ACTS threads (2 or more; by default the
+available CPUs, at most 8 and at most one per event). `--pandora-processes`
 splits the Pandora stage into that many processes, each on a slice of the
 events.
 
@@ -318,6 +367,68 @@ Where the runtime is `podman-hpc` (NERSC Perlmutter, for example):
    system took 28 minutes in our test. Set `COLLIDERML_CACHE` to a
    node-local or scratch directory.
 
+## Podman settings
+
+Rootless Podman often needs options that Docker does not. `colliderml`
+reads `podman info` once per run and adds them to every Podman command,
+also when Podman is installed as `docker`:
+
+| Host | Option |
+| :-- | :-- |
+| SELinux enabled | `--security-opt label=disable`, so the container can read the mounted pipeline code and write the output directory |
+| Rootless, `/dev/net/tun` cannot be opened | `--network host`: the rootless networks need that device, and the first stage downloads the Geant4 data |
+| Rootless, no subordinate UID range for the user (no `/etc/subuid` entry) | `--storage-opt overlay.ignore_chown_errors=true` (or the `vfs` equivalent), unless the image store has it already. Without it the images do not unpack |
+| `COLLIDERML_CONTAINER_STORAGE=<dir>` set | `--root <dir>/storage --runroot <dir>/run`, with the driver options of the configured store |
+
+Your containers.conf and storage.conf are not changed. Docker and
+`podman-hpc` runs get none of these, except that `podman-hpc` gets the first
+two where they apply. `colliderml.simulate.docker.runtime_settings("docker")`
+shows the choice for your machine.
+
+## On CERN lxplus
+
+On lxplus, `docker` is Podman 5 in rootless mode. We ran
+`ttbar-pflow-quick` there with `colliderml` 0.5.1, without a containers.conf
+or storage.conf of our own:
+
+```bash
+mkdir -p /tmp/$USER/colliderml && cd /tmp/$USER/colliderml
+python3.11 -m venv venv
+venv/bin/pip install "colliderml[sim]"
+export COLLIDERML_CACHE=/tmp/$USER/colliderml/cache
+venv/bin/colliderml simulate --preset ttbar-pflow-quick --output ./ttbar_pflow
+```
+
+- Use `python3.11`: the default `python3` of lxplus is 3.9, and
+  `colliderml` needs 3.10 or newer.
+- Keep the cache, the output and the images on `/tmp`. The AFS home quota
+  is a few GB, and the images and the cache need about 36 GB. The lxplus
+  nodes we used keep rootless Podman images in `/tmp/$USER/containers`
+  already; if `podman info --format '{{.Store.GraphRoot}}'` shows a path
+  under `/afs`, set `COLLIDERML_CONTAINER_STORAGE=/tmp/$USER/containers`.
+  `colliderml` warns when the cache is on AFS.
+- `/tmp` belongs to one node, and a new login can land on another one. There
+  the images (32 GB, 28 minutes to pull in our test) and the cache are
+  fetched again. Log in to the same node (`ssh lxplusNNN.cern.ch`) to reuse
+  them.
+- The Podman options lxplus needs are added and printed at the start of the
+  run:
+
+  ```
+  docker: SELinux is enabled: --security-opt label=disable
+  docker: rootless Podman without a usable /dev/net/tun: --network host
+  ```
+
+  and, on nodes whose storage configuration does not ignore ownership
+  changes, `overlay.ignore_chown_errors=true`, because lxplus accounts have
+  no subordinate UID range.
+- lxplus is a shared interactive service: keep to a few events without
+  pile-up there. Geant4 and ACTS take at most 8 of the 16 cores by default.
+- For pile-up 200 or more events, use the batch service (HTCondor). We have
+  not run the chain there. The job needs a worker node with Podman or Docker
+  and about 40 GB of local disk for the images and the cache. The Geant4
+  stage of the two-event pile-up 200 run above needed 11.3 GB of memory.
+
 ## Cache layout
 
 Everything is under `$COLLIDERML_CACHE` (default `~/.cache/colliderml/`):
@@ -325,6 +436,7 @@ Everything is under `$COLLIDERML_CACHE` (default `~/.cache/colliderml/`):
 ```
 ~/.cache/colliderml/simulate/
 ├── colliderml-production/          # pinned clone of the pipeline code
+├── madgraph/                       # compiled MadGraph processes, named by sha256 (382 MB for ttbar)
 └── container_cache/
     └── g4data/                     # Geant4 physics data (~2 GB)
 ```
@@ -355,7 +467,10 @@ the released data, keep the pinned versions.
 | Limitation | What it means for you |
 | :-- | :-- |
 | No vertex-to-track links with the public sim image | `reco/vertices` has the vertex positions, covariances and track counts. The columns `track_ids`, `track_weights`, `truth_interaction` and `truth_interaction_dz` need an ACTS writer that the public image does not have yet |
-| Simpler ttbar process than the released samples | This pipeline generates `p p > t t~` at NLO without extra jets; the released samples use FxFx-merged multi-jet matrix elements. Our ten events have fewer tracks and particle-flow objects per event than the released-format sample (46 and 213 against 62 and 268) |
+| The ttbar process compiles for hours without the download | Since 0.5.1 the ttbar generator has the settings of the released samples (up to two extra jets, FxFx merged). The download of the compiled process replaces the compilation only with the pinned sim image and pipeline code |
+| MadGraph generates four times the events, plus ten | The FxFx merging keeps about half of them. If fewer than the requested number are kept, the run stops after MadGraph Generation; run again with another seed |
+| Fewer objects per event than the released-format sample | Our ten events have 53 tracks and 234 particle-flow objects per event, against 62 and 268 in the released-format sample (0.5.0, without extra jets: 46 and 213). Ten events are too few to say where the rest of the difference comes from |
+| Not tested under HTCondor | We have run the chain on Perlmutter with `podman-hpc` and on lxplus with rootless Podman. We have not run it on a batch service |
 | x86-64 only | There are no ARM builds of either image |
 | One run per output directory, one file per table | For more than a few hundred events with pile-up, make several calls with different `seed` and `output_dir` |
 | Two threads at least | With one thread the Geant4 step of the current sim image writes every event twice, so `--threads 1` is refused |
@@ -372,6 +487,9 @@ the released data, keep the pinned versions.
 | The first run stays at `Pulling ...` | The images are 6 GB and 27 GB. Let the pull finish; later runs reuse them |
 | `... has no scripts/cli/docker_stage_env.sh`, or `... not found: the colliderml-production checkout at ...` | The cached pipeline code does not match this version of the library. Delete `~/.cache/colliderml/simulate/colliderml-production/` and run again |
 | `... already holds a run` | `simulate()` does not write into an output directory that has results in it. Choose a new `output_dir` |
+| `Permission denied` for `/workspace/...`, `lchown ... invalid argument`, or `pasta failed ... /dev/net/tun` | Podman errors that the options in [Podman settings](#podman-settings) avoid. Check that the run printed them, and that `pip show colliderml` reports 0.5.1 or later |
+| `MadGraph Generation wrote N showered events ..., fewer than ...` | The merging kept fewer events than the run needs. Run again with another `seed` |
+| `could not use the compiled MadGraph process` | The download failed; the run compiles the process, which takes hours. Check the network and run again in a new output directory |
 
 If a stage fails, send us the stage name, its error output and
 `<output>/pipeline_timing.csv` if it exists.

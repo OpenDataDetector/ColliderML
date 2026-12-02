@@ -18,13 +18,14 @@ The pinned ref and the image names come from
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 from colliderml.simulate.config import ENV_OVERRIDES, load_pipeline_config
 
@@ -64,8 +65,254 @@ STAGE_ENV_SCRIPT = "scripts/cli/docker_stage_env.sh"
 STAGE_TIMER_SCRIPT = "scripts/cli/stage_timer.py"
 
 
+#: Environment variable naming a directory for Podman's image store. When set,
+#: every Podman command gets ``--root <dir>/storage --runroot <dir>/run``, so the
+#: images can live on a local disk (``/tmp`` on CERN lxplus) without a
+#: storage.conf. Not used for Docker or ``podman-hpc``.
+CONTAINER_STORAGE_ENV = "COLLIDERML_CONTAINER_STORAGE"
+
+
 class ContainerRuntimeError(RuntimeError):
     """Raised when neither docker nor podman is available/usable."""
+
+
+@dataclass(frozen=True)
+class RuntimeSettings:
+    """Extra arguments a container runtime needs on this host.
+
+    Attributes:
+        global_args: Options placed between the runtime binary and its
+            subcommand (``podman --root ... run``). Used by every command, so
+            ``pull``, ``image exists`` and ``run`` see the same image store.
+        run_args: Options added to ``run``.
+        notes: One line per setting, saying why it was chosen.
+    """
+
+    global_args: Tuple[str, ...] = ()
+    run_args: Tuple[str, ...] = ()
+    notes: Tuple[str, ...] = ()
+
+
+def _is_truthy(value: object) -> bool:
+    return str(value).strip().lower() in ("1", "true", "yes")
+
+
+def detect_runtime_settings(
+    runtime: str,
+    *,
+    version_text: str = "",
+    info: Optional[Mapping[str, object]] = None,
+    tun_usable: bool = True,
+    selinux_enforcing: bool = False,
+    storage_dir: Optional[str] = None,
+) -> RuntimeSettings:
+    """Choose the Podman options a host needs, from what was probed on it.
+
+    This is the decision logic of :func:`runtime_settings`, kept free of side
+    effects so it can be tested for each kind of host. Docker gets no extra
+    options. For Podman (also when it is installed as ``docker``):
+
+    * SELinux enabled: ``--security-opt label=disable``. Otherwise the
+      container may not read the mounted pipeline checkout and output
+      directory, and relabelling them (``:z``) would change the user's files.
+    * Rootless without a usable ``/dev/net/tun``: ``--network host``. The
+      default rootless networks (pasta, slirp4netns) need the tun device, and
+      the first stage downloads the Geant4 data.
+    * Rootless without a subordinate UID range (no ``/etc/subuid`` entry):
+      ``--storage-opt <driver>.ignore_chown_errors=true``, unless the image
+      store already has it. Images with files of several owners do not unpack
+      otherwise. The options the store already has are passed along, because
+      ``--storage-opt`` replaces them.
+    * ``storage_dir`` (from ``$COLLIDERML_CONTAINER_STORAGE``): ``--root`` and
+      ``--runroot`` under it, with the driver options of the configured store.
+
+    ``podman-hpc`` manages its own image store, so it only gets the ``run``
+    options.
+
+    Args:
+        runtime: Runtime binary (name or path).
+        version_text: Output of ``<runtime> --version``.
+        info: Parsed ``<runtime> info --format json`` (Podman only) of the
+            configured store, read without ``--root``.
+        tun_usable: Whether ``/dev/net/tun`` can be opened on this host.
+        selinux_enforcing: Whether SELinux is enforcing on this host (used when
+            ``info`` does not say).
+        storage_dir: Directory for the image store, or ``None``.
+
+    Returns:
+        The :class:`RuntimeSettings` to use.
+    """
+    name = Path(runtime).name
+    podman = name in ("podman", "podman-hpc") or "podman" in version_text.lower()
+    if not podman:
+        return RuntimeSettings()
+
+    info = info or {}
+    host = info.get("host") if isinstance(info.get("host"), dict) else {}
+    security = host.get("security") if isinstance(host.get("security"), dict) else {}
+    store = info.get("store") if isinstance(info.get("store"), dict) else {}
+
+    global_args: List[str] = []
+    run_args: List[str] = []
+    notes: List[str] = []
+
+    selinux = security.get("selinuxEnabled")
+    if (_is_truthy(selinux) if selinux is not None else selinux_enforcing):
+        run_args += ["--security-opt", "label=disable"]
+        notes.append("SELinux is enabled: --security-opt label=disable")
+
+    rootless = _is_truthy(security.get("rootless", os.geteuid() != 0 if hasattr(os, "geteuid") else False))
+    if rootless and not tun_usable:
+        run_args += ["--network", "host"]
+        notes.append("rootless Podman without a usable /dev/net/tun: --network host")
+
+    id_mappings = host.get("idMappings") if isinstance(host.get("idMappings"), dict) else {}
+    uidmap = id_mappings.get("uidmap") or []
+    mapped = 0
+    for entry in uidmap if isinstance(uidmap, list) else []:
+        try:
+            mapped += int(entry.get("size", 0))
+        except (AttributeError, TypeError, ValueError):
+            pass
+    driver = str(store.get("graphDriverName") or "")
+    options = store.get("graphOptions") if isinstance(store.get("graphOptions"), dict) else {}
+    chown_key = f"{driver}.ignore_chown_errors"
+    needs_chown = (
+        name != "podman-hpc"
+        and rootless
+        and 0 < mapped <= 1
+        and driver in ("overlay", "vfs")
+        and not _is_truthy(options.get(chown_key))
+    )
+    relocate = name != "podman-hpc" and bool(storage_dir)
+    if relocate or needs_chown:
+        # --root and --storage-opt both drop the configured driver options, so the
+        # ones of the configured store (read without --root) are passed explicitly.
+        if relocate:
+            root = Path(str(storage_dir)).expanduser()
+            global_args += ["--root", str(root / "storage"), "--runroot", str(root / "run")]
+            notes.append(f"image store under {root} (${CONTAINER_STORAGE_ENV})")
+        for option in _storage_options(options):
+            global_args += ["--storage-opt", option]
+        if needs_chown:
+            global_args += ["--storage-opt", f"{chown_key}=true"]
+            notes.append(f"no subordinate UID range for this user: {chown_key}=true")
+
+    return RuntimeSettings(tuple(global_args), tuple(run_args), tuple(notes))
+
+
+def _storage_options(options: Mapping[str, object]) -> List[str]:
+    """``key=value`` storage options from the ``graphOptions`` of ``podman info``.
+
+    ``podman info`` reports ``<driver>.mount_program`` as a mapping with the
+    ``Executable``, and the additional image stores as a list under
+    ``<driver>.additionalImageStores`` (with the last one repeated under
+    ``<driver>.imagestore``); those become the executable path and one
+    ``<driver>.imagestore=`` option per store.
+    """
+    out: List[str] = []
+    stores = {k: v for k, v in options.items() if k.lower().endswith(".additionalimagestores")}
+    for key, value in options.items():
+        driver = key.split(".", 1)[0]
+        if key in stores:
+            # reported as a list under this name; the option is one imagestore= per path
+            key = f"{driver}.imagestore"
+        elif key.lower() == f"{driver}.imagestore" and any(k.startswith(driver + ".") for k in stores):
+            continue  # the scalar repeats an entry of the list
+        if isinstance(value, dict):
+            value = value.get("Executable") or value.get("executable")
+            values = [value] if value else []
+        elif isinstance(value, (list, tuple)):
+            values = [v for v in value if v not in (None, "")]
+        elif isinstance(value, bool):
+            values = ["true" if value else "false"]
+        elif value is None or value == "":
+            values = []
+        else:
+            values = [value]
+        out += [f"{key}={v}" for v in values]
+    return out
+
+
+def _tun_usable() -> bool:
+    """Whether ``/dev/net/tun`` opens (the device node can exist without a driver)."""
+    try:
+        fd = os.open("/dev/net/tun", os.O_RDWR)
+    except OSError:
+        return False
+    os.close(fd)
+    return True
+
+
+def _selinux_enforcing() -> bool:
+    try:
+        return Path("/sys/fs/selinux/enforce").read_text().strip() == "1"
+    except OSError:
+        return False
+
+
+_SETTINGS_CACHE: Dict[Tuple[str, str], RuntimeSettings] = {}
+
+
+def runtime_settings(runtime: str) -> RuntimeSettings:
+    """Probe the host and the runtime once, and return the options it needs.
+
+    Runs ``<runtime> --version`` and, for Podman, ``<runtime> info --format
+    json``; see :func:`detect_runtime_settings` for the rules. The result is
+    cached per runtime and ``$COLLIDERML_CONTAINER_STORAGE`` value. The
+    user's containers.conf and storage.conf are never written.
+    """
+    storage_dir = os.environ.get(CONTAINER_STORAGE_ENV, "")
+    key = (runtime, storage_dir)
+    if key in _SETTINGS_CACHE:
+        return _SETTINGS_CACHE[key]
+
+    def _probe(cmd: List[str]) -> str:
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return out.stdout if out.returncode == 0 and isinstance(out.stdout, str) else ""
+
+    version_text = _probe([runtime, "--version"])
+    name = Path(runtime).name
+    info: Dict[str, object] = {}
+    if name in ("podman", "podman-hpc") or "podman" in version_text.lower():
+        # The configured store, without --root: its options are what a relocated
+        # store has to be given explicitly.
+        def _info(extra: List[str]) -> Dict[str, object]:
+            try:
+                parsed = json.loads(_probe([runtime, *extra, "info", "--format", "json"]) or "{}")
+            except ValueError:
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+
+        info = _info([])
+        if not info and storage_dir and name != "podman-hpc":
+            # the configured store is not usable: read the host settings from the
+            # relocated one (its driver options are then the defaults)
+            root = Path(storage_dir).expanduser()
+            info = _info(["--root", str(root / "storage"), "--runroot", str(root / "run")])
+            if info:
+                print(f"warning: {runtime} info failed for the configured image store; "
+                      "its storage options are not passed to the one in "
+                      f"${CONTAINER_STORAGE_ENV}", file=sys.stderr)
+    settings = detect_runtime_settings(
+        runtime,
+        version_text=version_text,
+        info=info,
+        tun_usable=_tun_usable(),
+        selinux_enforcing=_selinux_enforcing(),
+        storage_dir=storage_dir or None,
+    )
+    if info or not (name in ("podman", "podman-hpc") or "podman" in version_text.lower()):
+        _SETTINGS_CACHE[key] = settings  # a failed probe is tried again next time
+    return settings
+
+
+def runtime_command(runtime: str) -> List[str]:
+    """``[runtime, *global options]``: the start of every command for ``runtime``."""
+    return [runtime, *runtime_settings(runtime).global_args]
 
 
 @dataclass(frozen=True)
@@ -135,7 +382,7 @@ def check_runtime_available(runtime: Optional[str] = None) -> str:
     rt = runtime or get_container_runtime()
     try:
         result = subprocess.run(
-            [rt, "info"],
+            [*runtime_command(rt), "info"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -170,7 +417,7 @@ def check_image_available(image: Optional[str] = None, *, runtime: Optional[str]
     # `image exists` is the Podman query, `image inspect` the Docker one.
     query = "inspect" if name == "docker" else "exists"
     result = subprocess.run(
-        [rt, "image", query, image],
+        [*runtime_command(rt), "image", query, image],
         capture_output=True,
         text=True,
     )
@@ -216,7 +463,7 @@ def pull_image(
             print("Aborted.")
             return False
     print(f"Pulling {image} via {rt}...")
-    result = subprocess.run([rt, "pull", image], timeout=3600)
+    result = subprocess.run([*runtime_command(rt), "pull", image], timeout=3600)
     return result.returncode == 0
 
 
@@ -433,10 +680,13 @@ def run_stage(
         '--output-subdir "$7" --seed "$8"'
     )
 
+    settings = runtime_settings(rt)
     cmd: List[str] = [
         rt,
+        *settings.global_args,
         "run",
         "--rm",
+        *settings.run_args,
         "-v",
         f"{prod_root}:/workspace",
         "-v",

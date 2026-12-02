@@ -65,7 +65,8 @@ Options:
 | `--image <tag>` | Override the sim image. Defaults to the pinned ODD sw image. |
 | `--reco-image <tag>` | Override the reco image (calorimeter digitisation and Pandora). Only used with particle flow. |
 | `--particle-flow` / `--no-particle-flow` | Continue after tracking with particle flow and write the final parquet tables. Defaults to the preset's setting. |
-| `--threads <N>` | Threads for Geant4 and ACTS, 2 or more. Default: 2. |
+| `--threads <N>` | Threads for Geant4 and ACTS, 2 or more. Default: the available CPUs, at most 8 and at most one per event. |
+| `--build-madgraph` | Compile the MadGraph process in the run instead of downloading the copy compiled in the pinned sim image. |
 | `--pandora-processes <N>` | Concurrent Pandora processes. Default: 1. One needs about 2 GB without pile-up, about 6 GB at pile-up 200. |
 | `--local` / `--remote` | Mutually exclusive; default is local if a runtime is available. |
 | `--run-id <name>` | Subdirectory under `runs/`. Default: `0`, which particle-flow runs must keep. |
