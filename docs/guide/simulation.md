@@ -162,27 +162,30 @@ longer than in 0.5.0 because it generates 50 events of the merged process
 for the ten that are kept, and compiles its shower interface in every run.
 It uses every core it finds; with 16 it took the same time on this node.
 
-On lxplus the same preset took the times below. The 16 cores of the node
-were shared, with a load average between 10 and 20 during the runs:
+On lxplus the same preset took the times below, each the first run in a
+new cache. The 16 cores of the node were shared with other users; the load
+average was between 10 and 17 during the 0.5.1 run:
 
 | Stage | 0.5.0 | 0.5.1 |
 | :-- | --: | --: |
 | MadGraph Init | 8 min 14 s | downloaded |
-| MadGraph Generation | 44 s | 1 min 50 s |
-| Pythia Generation | 18 s | 15 s |
-| Detector Simulation | 4 min 27 s | 5 min 4 s |
-| Digitization & Reconstruction | 38 s | 1 min 4 s |
-| Truth Particle Tables | 7 s | 7 s |
-| Calorimeter Digitization & Particle Flow | 2 min 45 s | 1 min 57 s |
-| Calorimeter & Particle Flow Tables | 35 s | 35 s |
-| Parquet Packaging | 6 s | 17 s |
-| Whole run, first run in a new cache | 23 min 13 s | 23 min 39 s |
-| Whole run, second run | | 16 min 31 s |
+| MadGraph Generation | 44 s | 1 min 40 s |
+| Pythia Generation | 18 s | 8 s |
+| Detector Simulation | 4 min 27 s | 2 min 19 s |
+| Digitization & Reconstruction | 38 s | 31 s |
+| Truth Particle Tables | 7 s | 3 s |
+| Calorimeter Digitization & Particle Flow | 2 min 45 s | 44 s |
+| Calorimeter & Particle Flow Tables | 35 s | 29 s |
+| Parquet Packaging | 6 s | 5 s |
+| Whole run | 23 min 13 s | 10 min 26 s |
 
-On lxplus the first run spends about 6 minutes inside the first container
-on the Geant4 data. Starting a container and setting up its environment
-takes about a minute per stage there, against about 10 s on Perlmutter, so
-the stages themselves are about half of a run. Most of the Pandora stage there is the start-up of ROOT in the
+Times on lxplus vary between runs. Two earlier 0.5.1 runs on the same node
+took 24 and 17 minutes, the second with the cache already filled. Apart from the stages, a
+first run spends about 6 minutes inside the first container on the Geant4
+data, and every stage spends half a minute to a minute starting its
+container and setting up its environment, against about 10 s on Perlmutter.
+
+Most of the Pandora stage there is the start-up of ROOT in the
 reconstruction image. Right after the image was pulled, one `podio-dump` in
 a fresh container took 67 s on lxplus, against about 1 s on Perlmutter. Once
 the image files were in the page cache it took 9 s.
