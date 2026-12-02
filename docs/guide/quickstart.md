@@ -1,16 +1,14 @@
 # Quickstart Guide
 
-This guide will help you get started with ColliderML datasets from HuggingFace Hub.
-
 ## Installation
 
-Install ColliderML using pip:
+With pip:
 
 ```bash
 pip install colliderml
 ```
 
-Or install from source:
+From source:
 
 ```bash
 git clone https://github.com/OpenDataDetector/ColliderML.git
@@ -18,10 +16,10 @@ cd ColliderML
 pip install -e .
 ```
 
-## Loading Your First Dataset
+## Loading a Dataset
 
-The ColliderML dataset is hosted on HuggingFace Hub and can be loaded using the standard `datasets` library.
-Each configuration is large (`ttbar_pu0_particles` is 223 GB in 1000 shards), so start with one shard:
+Datasets are hosted on HuggingFace Hub and load via `datasets`.
+Configurations are large (`ttbar_pu0_particles` is 223 GB in 1000 shards), so start with one shard:
 
 ```python
 from datasets import load_dataset
@@ -38,14 +36,11 @@ print(f"Loaded {len(dataset)} events")
 
 This prints `Loaded 1000 events`. Passing the configuration name instead
 (`load_dataset("CERN/ColliderML-Release-1", "ttbar_pu0_particles", split="train")`)
-downloads all of its shards. The examples below use `dataset` from this block.
+downloads all shards. The examples below use `dataset` from this block.
 
-## Prefer a local CLI + loader workflow?
+## Local CLI and Loader Workflow
 
-The HuggingFace `datasets` approach is great for quick access. For analysis workflows, ColliderML also provides a more convenient pattern:
-
-- `colliderml.load("ttbar_pu0", max_events=200)`: one line that downloads on first call, then caches
-- explode event tables into flat tables with `colliderml.polars.explode_*`
+For local analysis, `colliderml.load("ttbar_pu0", max_events=200)` downloads and caches shards on first call, and `colliderml.polars.explode_*` flattens event tables:
 
 ```python
 import colliderml
@@ -56,18 +51,11 @@ frames = colliderml.load("ttbar_pu0", tables=["particles"], max_events=200)
 particles_flat = explode_particles(frames["particles"])
 ```
 
-See the [Library overview](/library/overview), then:
+See the [Library overview](/library/overview), [CLI download](/library/cli), [Local loading](/library/loading), and [Exploding tables](/library/exploding).
 
-- [CLI download](/library/cli)
-- [Local loading](/library/loading)
-- [Exploding tables](/library/exploding)
+## Generating Events
 
-## Generate events yourself
-
-Instead of downloading pre-generated data, you can run the full
-ColliderML chain yourself (generation, Geant4, tracking and Pandora
-particle flow, in containers with Docker or Podman), or submit a job to
-the ColliderML backend:
+Run the simulation chain locally in Docker or Podman (generation, Geant4, tracking, and Pandora particle flow), or submit a job to the ColliderML backend:
 
 ```python
 import colliderml
@@ -81,14 +69,12 @@ result = colliderml.simulate(preset="higgs-portal-quick", remote=True)
 print(result.remote_request_id)
 ```
 
-Full details in the [Local Simulation](./simulation.md) and
-[Remote Simulation](./remote-simulation.md) guides.
+See the [Local Simulation](./simulation.md) and [Remote Simulation](./remote-simulation.md) guides.
 
-## Score your model against a benchmark task
+## Benchmark Tasks
 
-New in v0.4.0. Six built-in benchmark tasks (`tracking`, `jets`,
-`anomaly`, and three systems tasks) let you compare any model on
-equal footing:
+Added in v0.4.0. Six built-in benchmark tasks (`tracking`, `jets`,
+`anomaly`, and three systems tasks) score model predictions:
 
 ```python
 import colliderml.tasks
@@ -104,33 +90,32 @@ print(scores)
 colliderml.tasks.submit("tracking", "my_preds.parquet")
 ```
 
-See the [Benchmark Tasks guide](./tasks.md) for the full workflow.
+See the [Benchmark Tasks guide](./tasks.md).
 
 ## Understanding Dataset Structure
 
-The ColliderML dataset is organized with configurations that combine:
+Configurations combine three components:
 
-- **Process**: The physics process being simulated (e.g., `ttbar`, `ggf`, `dihiggs`)
-- **Pileup**: The pileup condition (e.g., `pu0` for no pileup, `pu200` for 200 pileup)
-- **Object Type**: The detector data type or hierarchy level
+| Component | Description |
+| :-- | :-- |
+| Process | Simulated physics process (e.g., `ttbar`, `ggf`, `dihiggs`) |
+| Pileup | Pileup condition (e.g., `pu0` for no pileup, `pu200` for 200 pileup) |
+| Object Type | Detector data type or hierarchy level |
 
 ### Available Configurations
 
-Each configuration name follows the pattern `{process}_{pileup}_{object_type}`. For example:
-- `ttbar_pu0_particles`
-- `ggf_pu200_calo_hits`
-- `dihiggs_pu0_tracks`
+Names follow `{process}_{pileup}_{object_type}`, such as `ttbar_pu0_particles`, `ggf_pu200_calo_hits`, or `dihiggs_pu0_tracks`.
 
-ColliderML provides multiple views of collision events:
+Object types:
 
-- `particles`: Truth-level particle information (Monte Carlo truth)
-- `tracker_hits`: Detector measurements in the tracking system
-- `calo_hits`: Detector measurements in the calorimeter
-- `tracks`: Reconstructed particle tracks
+- `particles`: truth-level particle information (Monte Carlo truth)
+- `tracker_hits`: detector measurements in the tracking system
+- `calo_hits`: detector measurements in the calorimeter
+- `tracks`: reconstructed particle tracks
 
 ### Loading Different Configurations
 
-The shard files of every configuration are under `data/<configuration>/`:
+Shard files are stored under `data/<configuration>/`:
 
 ```python
 from datasets import load_dataset
@@ -168,8 +153,6 @@ for key, value in event.items():
 
 ### Batch Loading
 
-Load multiple events at once for efficient processing:
-
 ```python
 # Load first 10 events as a batch
 batch = dataset[:10]
@@ -185,8 +168,6 @@ for key, values in batch.items():
 
 ### Iteration
 
-Iterate through the dataset:
-
 ```python
 # Iterate over all events
 for event in dataset:
@@ -199,7 +180,7 @@ for event in dataset:
 
 ## Streaming Mode
 
-For large datasets that don't fit in memory, use streaming mode:
+For datasets that do not fit in memory, enable streaming:
 
 ```python
 from datasets import load_dataset
@@ -221,8 +202,7 @@ for i, event in enumerate(dataset):
 
 ## Available Physics Processes
 
-ColliderML includes multiple physics processes. These examples load the
-first shard of each:
+First-shard examples for each process:
 
 ### Top Quark Pair Production (ttbar)
 
@@ -254,11 +234,9 @@ dataset = load_dataset(
 )
 ```
 
-Check the [CERN/ColliderML-Release-1 dataset page](https://huggingface.co/datasets/CERN/ColliderML-Release-1) for a complete list of available configurations.
+All configurations are listed on the [CERN/ColliderML-Release-1 dataset page](https://huggingface.co/datasets/CERN/ColliderML-Release-1).
 
 ## Data Inspection Example
-
-Here's a complete example of loading and inspecting ColliderML data:
 
 ```python
 from datasets import load_dataset
@@ -297,8 +275,6 @@ for key, value in event.items():
 
 ## Using with PyTorch or TensorFlow
 
-The datasets library integrates seamlessly with popular ML frameworks:
-
 ### PyTorch
 
 ```python
@@ -336,15 +312,12 @@ tf_dataset = dataset.to_tf_dataset(
 )
 ```
 
-## Next Steps
+## See Also
 
-- Load, explode and process the tables with the [library](/library/overview)
-- See where downloads are cached in [Cache location](/library/cli#cache-location)
-- Work through the [platform tutorial](./tutorial.md) and the [exploration notebook](https://github.com/OpenDataDetector/ColliderML/blob/main/notebooks/colliderml_loader_exploration.ipynb)
+- Load, explode, and process tables with the [library](/library/overview)
+- Download cache paths: [Cache location](/library/cli#cache-location)
+- [Platform tutorial](./tutorial.md) and [exploration notebook](https://github.com/OpenDataDetector/ColliderML/blob/main/notebooks/colliderml_loader_exploration.ipynb)
 
 ## Getting Help
 
-If you encounter issues:
-
-- Visit our [GitHub Issues](https://github.com/OpenDataDetector/ColliderML/issues)
-- Consult the [CERN/ColliderML-Release-1 dataset page](https://huggingface.co/datasets/CERN/ColliderML-Release-1)
+Report issues on [GitHub Issues](https://github.com/OpenDataDetector/ColliderML/issues) or consult the [CERN/ColliderML-Release-1 dataset page](https://huggingface.co/datasets/CERN/ColliderML-Release-1).

@@ -1,7 +1,6 @@
 # CLI reference
 
-The unified `colliderml` command groups every supported operation
-under one entry point. Each subcommand has its own `--help`.
+All CLI operations live under `colliderml`. Each subcommand accepts `--help`.
 
 ```bash
 colliderml --help
@@ -21,10 +20,9 @@ colliderml download \
   --max-events 200
 ```
 
-`--max-events` is a best-effort way to limit how many shards are
-downloaded — the Polars loader then enforces exact event selection
-locally. Data goes into `$COLLIDERML_DATA_DIR` (default
-`~/.cache/colliderml`) or wherever you point `--out`.
+`--max-events` limits downloaded shards (best effort); the Polars loader
+enforces exact event selection locally. Data goes to `$COLLIDERML_DATA_DIR`
+(default `~/.cache/colliderml`) or `--out`.
 
 ## `list-configs`: inspect the cache or the remote repo
 
@@ -35,9 +33,8 @@ colliderml list-configs --remote              # query HuggingFace for what exist
 
 ## `simulate`: run the pipeline
 
-New in v0.4.0. Runs the full Pythia / MadGraph / Geant4 / ACTS
-pipeline, either locally inside a Docker or Podman container or via
-the SaaS backend.
+New in v0.4.0. Runs the Pythia / MadGraph / Geant4 / ACTS pipeline
+locally in Docker or Podman, or via the SaaS backend.
 
 ```bash
 # Named preset, local container run (needs Docker/Podman):
@@ -76,9 +73,8 @@ Options:
 | `--runtime <name>` | `docker`, `podman-hpc` or `podman`. Default: the first one found, in that order. |
 | `--quiet` | Suppress per-stage progress messages. |
 
-See the [Local Simulation](../guide/simulation.md) and
-[Remote Simulation](../guide/remote-simulation.md) guides for the full
-story.
+See [Local Simulation](../guide/simulation.md) and
+[Remote Simulation](../guide/remote-simulation.md) for details.
 
 ## `list-presets`: print the bundled preset catalogue
 
@@ -86,16 +82,14 @@ story.
 colliderml list-presets
 ```
 
-Outputs one line per preset with its name, channel, event count,
-pileup, whether it runs particle flow, and description. See
-[`colliderml.simulate.load_presets`](./simulate.md#list_presets) for
-the API equivalent.
+Prints one line per preset: name, channel, event count, pileup,
+particle-flow flag, and description. API equivalent:
+[`colliderml.simulate.load_presets`](./simulate.md#list_presets).
 
 ## `balance`: show your credit balance
 
-New in v0.4.0. Queries the SaaS backend's `/v1/me` endpoint and prints
-your credit balance. Requires the `[remote]` extra and a HuggingFace
-token.
+New in v0.4.0. Queries `/v1/me` on the SaaS backend and prints your
+credit balance. Requires the `[remote]` extra and a HuggingFace token.
 
 ```bash
 colliderml balance
@@ -123,12 +117,11 @@ colliderml status req-abc123 --json   # full backend response body
 
 ## Cache location
 
-- By default, data is stored in `~/.cache/colliderml`.
-- Override via `$COLLIDERML_DATA_DIR` or `--out /path/to/cache` on the
-  `download` / `list-configs` subcommands.
-- The `simulate` subsystem uses a separate subdirectory
-  (`$COLLIDERML_CACHE/simulate/`, default
-  `~/.cache/colliderml/simulate/`) for its container cache, the
-  auto-cloned production repo, and the Geant4 physics tables.
+- Default data cache: `~/.cache/colliderml`.
+- Override with `$COLLIDERML_DATA_DIR` or `--out /path/to/cache`
+  (`download` and `list-configs`).
+- `simulate` uses `$COLLIDERML_CACHE/simulate/` (default
+  `~/.cache/colliderml/simulate/`) for its container cache, auto-cloned
+  production repo, and Geant4 physics tables.
 
 

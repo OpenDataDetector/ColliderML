@@ -10,7 +10,7 @@
 **Dates:** November 3–4, 2025  
 **Location:** Bella Center Copenhagen, Denmark
 
-If you visited our poster during AIS25, thank you for your interest! For more information about the conference, please visit the [AIS25 website](https://www.ais25.eu/).
+Conference details: [AIS25 website](https://www.ais25.eu/).
 
 ## Abstract
 
@@ -18,21 +18,19 @@ ColliderML introduces an open dataset of one million fully simulated proton-prot
 
 ## Getting the Data
 
-The ColliderML dataset is available through a lightweight library, accessing a NERSC Public Portal. For instructions on downloading and using the data, please visit the [ColliderML homepage](https://opendatadetector.github.io/ColliderML/).
+Access the dataset via the Python library and NERSC Public Portal. See the [ColliderML homepage](https://opendatadetector.github.io/ColliderML/) for download and usage instructions.
 
 ## Acknowledgments
 
-This work is made possible by a generous NERSC computing allocation: This research used resources of the National Energy Research Scientific Computing Center, a DOE Office of Science User Facility supported by the Office of Science of the U.S. Department of Energy under Contract No. DE-AC02-05CH11231 using NERSC award HEP-ERCAP0034031.
+This research used resources of the National Energy Research Scientific Computing Center, a DOE Office of Science User Facility supported by the Office of Science of the U.S. Department of Energy under Contract No. DE-AC02-05CH11231 using NERSC award HEP-ERCAP0034031.
 
-DM is supported by Danish Data Science Academy, which is funded by the Novo Nordisk Foundation (NNF21SA0069429)
+DM is supported by the Danish Data Science Academy, funded by the Novo Nordisk Foundation (NNF21SA0069429).
 
 ## Bugs and Feedback
 
-If you encounter any bugs or have any feedback, please [open an issue](https://github.com/OpenDataDetector/ColliderML/issues) on the GitHub repository. You can also contact [daniel.thomas.murnane@cern.ch](mailto:daniel.thomas.murnane@cern.ch).
+Report bugs or feedback by [opening an issue](https://github.com/OpenDataDetector/ColliderML/issues) on GitHub, or email [daniel.thomas.murnane@cern.ch](mailto:daniel.thomas.murnane@cern.ch).
 
 ## References
-
-The below references are cited in the ColliderML AIS25 contribution.
 
 [1]  S. Amrouche et al., "**The Tracking Machine Learning Challenge: Accuracy Phase,**" arXiv preprint, arXiv:1904.06778 (2019). \
 [2]  J. Alwall et al., "**The automated computation of tree-level and next-to-leading order differential cross sections, and their matching to parton shower simulations,**" *JHEP* 07, 079 (2014). \
@@ -40,13 +38,13 @@ The below references are cited in the ColliderML AIS25 contribution.
 [4]  S. Höche et al., "**Vector-boson fusion at next-to-leading order QCD with parton showers,**" *SciPost Phys.* 12, 091 (2022). \
 [5]  ATLAS Collaboration, "**ATLAS ITk Track Reconstruction with a GNN-based pipeline,**" ATL-ITK-PROC-2022-006 (2022). \
 [6]  P. Gessinger-Befurt et al., "**The Open Data Detector Tracking System,**" presented at Instrumentation Days (IN2P3) 2023. \
-[7]  M. Bacchetta et al., "**CLD --- A Detector Concept for the FCC-ee,**" arXiv:1911.12230 (2019). \
+[7]  M. Bacchetta et al., "**CLD: A Detector Concept for the FCC-ee,**" arXiv:1911.12230 (2019). \
 [8]  C. Adloff et al. (CALICE Collaboration), "**Construction and commissioning of the CALICE analog hadron calorimeter prototype,**" *JINST* 5, P05004 (2010). \
 [9]  H. Aihara, P. Burrows, M. Oreglia et al. (SiD Collaboration), "**SiD Letter of Intent,**" arXiv:0911.0006 (2009). \
 [10] CMS Collaboration, "**The Phase-2 Upgrade of the CMS Endcap Calorimeter,**" CERN-LHCC-2017-023, CMS-TDR-019 (2017). \
 [11] F. Gaede et al., "**EDM4hep: A common event data model for HEP,**" *EPJ Web Conf.* 251, 03026 (2021). \
 [12] F. Gaede et al., "**The DD4hep detector description toolkit,**" *EPJ Web Conf.* 245, 02004 (2020). \
-[13] S. Agostinelli et al. (GEANT4 Collaboration), "**GEANT4—A Simulation Toolkit,**" *Nucl. Instrum. Meth. A* 506, 250–303 (2003). \
+[13] S. Agostinelli et al. (GEANT4 Collaboration), "**GEANT4: A Simulation Toolkit,**" *Nucl. Instrum. Meth. A* 506, 250–303 (2003). \
 [14] ACTS Collaboration, "**A Common Tracking Software (ACTS),**" *EPJ Web Conf.* 245, 02028 (2020). \
 [15] M. Brondolin et al., "**The Key4HEP Software Stack: Recent Progress,**" *EPJ Web Conf.* 295, 05010 (2024). \
 [16] Key4HEP Collaboration, "**k4DetPerformance: CLD/Key4HEP Reconstruction and Digitisation Examples,**" (2023), [https://github.com/key4hep/k4DetPerformance](https://github.com/key4hep/k4DetPerformance). \
@@ -61,7 +59,7 @@ The below references are cited in the ColliderML AIS25 contribution.
 
 ## Citation
 
-If you use the ColliderML dataset in your research, please cite:
+Cite the ColliderML dataset as:
 ```bibtex
 @conference{colliderml-ais25,
   title={ColliderML: Enabling Foundation Models in High Energy Physics Through Low-Level Detector Data},

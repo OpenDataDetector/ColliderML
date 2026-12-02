@@ -15,7 +15,7 @@ the [OpenDataDetector/sw](https://github.com/OpenDataDetector/sw) repository.
 | :-- | :-- | :-- |
 | MadGraph | 5.3.9 | NLO generation |
 | Pythia | 8.313 | Parton shower + hadronisation |
-| DD4hep (ddsim) | — | Geant4-based detector simulation |
+| DD4hep (ddsim) | - | Geant4-based detector simulation |
 | Geant4 | 11.3 | Transport engine |
 | ROOT | 6.38 | I/O and analysis framework |
 | HepMC3 | 3.3 | Event record format |
@@ -25,18 +25,18 @@ the [OpenDataDetector/sw](https://github.com/OpenDataDetector/sw) repository.
 
 ## Runtime setup
 
-`scripts/cli/setup_container_env.sh` (sourced automatically by the
-pipeline runner) handles first-run setup inside the container:
+`scripts/cli/setup_container_env.sh`, sourced automatically by the
+pipeline runner, performs first-run setup inside the container:
 
-1. **ACTS Python bindings** — symlink `<prefix>/python/` → `/tmp/acts`
-   so `import acts` works (workaround for non-standard install path)
-2. **ODD v4.0.4** — clone from CERN GitLab, build `libOpenDataDetector.so`
-   via CMake, cache in `.cache/odd-v4-install/`
-3. **Geant4 data** — download ~2 GB of physics datasets into `.cache/g4data/`
-4. **Pip packages** — install `pyarrow`, `uproot`, `pandas`, `awkward`,
-   `h5py`, `tqdm`, `pyhepmc`, `psutil`, `pyedm4hep` into `.cache/pip/`
-5. **MG5aMC_PY8_interface** — compile the MadGraph–Pythia8 interface
-   with explicit HepMC2 flags (see known issues below)
+1. Symlink `<prefix>/python/` → `/tmp/acts` for ACTS Python bindings so
+   `import acts` works (workaround for non-standard install path).
+2. Clone ODD v4.0.4 from CERN GitLab, build `libOpenDataDetector.so`
+   via CMake, and cache in `.cache/odd-v4-install/`.
+3. Download ~2 GB of Geant4 physics datasets into `.cache/g4data/`.
+4. Install `pyarrow`, `uproot`, `pandas`, `awkward`, `h5py`, `tqdm`,
+   `pyhepmc`, `psutil`, and `pyedm4hep` into `.cache/pip/`.
+5. Compile `MG5aMC_PY8_interface` (MadGraph–Pythia8 interface) with
+   explicit HepMC2 flags (see known issues below).
 
 ## Known issues (fix in next image build)
 

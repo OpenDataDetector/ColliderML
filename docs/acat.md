@@ -2,31 +2,34 @@
 
 ## Conference Contribution
 
-If you visited our poster during ACAT 2025, thank you for your interest! If you missed it, you can find the poster [here](https://indico.cern.ch/event/1488410/contributions/6561432/).
+Poster: [ACAT 2025 Indico contribution](https://indico.cern.ch/event/1488410/contributions/6561432/).
 
 ## Getting the Data
 
-The ColliderML dataset is available through a lightweight library, accessing a NERSC Public Portal. For instructions on downloading and using the data, please visit the [ColliderML homepage](https://opendatadetector.github.io/ColliderML/).
+The ColliderML dataset is accessed from a NERSC Public Portal via the ColliderML Python library. Download and usage instructions are on the [ColliderML homepage](https://opendatadetector.github.io/ColliderML/).
 
 ### Timeline
 
-Data is progressively being migrated to the NERSC Public Portal, so if you don't find the data you need, please check again in the coming days. We expect the Pilot of Release 1 to be available by Friday, September 12th 2025. This includes approx. 1TB of data, across 6 Standard Model channels each of 10k events. We expect the full Release 1 to be available by the end of September 2025. This includes approx. 10TB of data, across 6 SM and 4 BSM channels, each of 100k events.
+Data is being migrated progressively to the NERSC Public Portal; check back if a dataset is not yet listed.
 
-We are striving to provide sample data (a "taster") ahead of each full release, to allow for early testing and development.
+- Pilot of Release 1 (expected Friday, September 12th 2025): approx. 1TB across 6 Standard Model channels, 10k events each.
+- Full Release 1 (expected end of September 2025): approx. 10TB across 6 SM and 4 BSM channels, 100k events each.
+
+Sample ("taster") data is provided ahead of each full release for early testing and development.
 
 ## Acknowledgments
 
-This work is made possible by a generous NERSC computing allocation: This research used resources of the National Energy Research Scientific Computing Center, a DOE Office of Science User Facility supported by the Office of Science of the U.S. Department of Energy under Contract No. DE-AC02-05CH11231 using NERSC award HEP-ERCAP0034031.
+This research used resources of the National Energy Research Scientific Computing Center, a DOE Office of Science User Facility supported by the Office of Science of the U.S. Department of Energy under Contract No. DE-AC02-05CH11231 using NERSC award HEP-ERCAP0034031.
 
-DM is supported by Danish Data Science Academy, which is funded by the Novo Nordisk Foundation (NNF21SA0069429)
+DM is supported by the Danish Data Science Academy, funded by the Novo Nordisk Foundation (NNF21SA0069429).
 
 ## Bugs and Feedback
 
-If you encounter any bugs or have any feedback, please [open an issue](https://github.com/OpenDataDetector/ColliderML/issues) on the GitHub repository. You can also contact [daniel.thomas.murnane@cern.ch](mailto:daniel.thomas.murnane@cern.ch).
+Report bugs or feedback by [opening an issue](https://github.com/OpenDataDetector/ColliderML/issues) on GitHub, or email [daniel.thomas.murnane@cern.ch](mailto:daniel.thomas.murnane@cern.ch).
 
 ## References
 
-The below references are cited in the ColliderML ACAT 2025 contribution.
+Cited in the ColliderML ACAT 2025 contribution.
 
 [1]  S. Amrouche et al., “**The Tracking Machine Learning Challenge: Accuracy Phase,**” arXiv preprint, arXiv:1904.06778 (2019). \
 [2]  J. Alwall et al., “**The automated computation of tree-level and next-to-leading order differential cross sections, and their matching to parton shower simulations,**” *JHEP* 07, 079 (2014). \
@@ -55,7 +58,7 @@ The below references are cited in the ColliderML ACAT 2025 contribution.
 
 ## Citation
 
-If you use the ColliderML dataset in your research, please cite:
+If you use the ColliderML dataset, cite:
 ```bibtex
 @conference{colliderml,
   title={ColliderML: A Machine Learning Library for High-Energy Physics},

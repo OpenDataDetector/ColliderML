@@ -4,22 +4,21 @@ search: false
 
 # Deployment
 
-The ColliderML backend can be deployed via Render (staging/production),
-Docker Compose (local development), or any platform that runs Docker
-containers.
+The ColliderML backend deploys via Render (staging/production), Docker
+Compose (local development), or any Docker host.
 
 ## Render
 
 `backend/render.yaml` defines a Render Blueprint:
 
-- **Branch:** `staging` (auto-deploys on push)
-- **Plan:** Starter
-- **Region:** Oregon
-- **Health check:** `GET /healthz`
+- Branch: `staging` (auto-deploys on push)
+- Plan: Starter
+- Region: Oregon
+- Health check: `GET /healthz`
 
 ### Environment variables on Render
 
-Set these in the Render dashboard (or via `render.yaml` env groups):
+Set in the Render dashboard or via `render.yaml` env groups:
 
 | Variable | Required | Notes |
 | :-- | :-- | :-- |
@@ -46,13 +45,14 @@ docker compose up -d           # starts postgres + backend
 ```
 
 Services:
-- **postgres** — PostgreSQL 16, migrations auto-applied on startup via
-  `docker-entrypoint-initdb.d/`
-- **backend** — FastAPI app, depends on postgres healthcheck, exposed on
-  port 8000
 
-The default `.env.example` uses mock SFAPI mode (credentials unset), so
-simulation submissions complete in ~2 s without NERSC access.
+- `postgres`: PostgreSQL 16; applies migrations on startup from
+  `docker-entrypoint-initdb.d/`.
+- `backend`: FastAPI app on port 8000; waits for the `postgres`
+  healthcheck.
+
+The default `.env.example` leaves SFAPI credentials unset (mock mode),
+so submissions complete in ~2 s without NERSC access.
 
 ## Database migrations
 
@@ -72,12 +72,12 @@ psql "$DATABASE_URL" -f backend/migrations/002_benchmarks.sql
 psql "$DATABASE_URL" -f backend/migrations/003_webhooks.sql
 ```
 
-Migrations are idempotent (use `CREATE TABLE IF NOT EXISTS` and
-`CREATE INDEX IF NOT EXISTS`). Safe to re-run.
+Migrations are idempotent (`CREATE TABLE IF NOT EXISTS`,
+`CREATE INDEX IF NOT EXISTS`) and safe to re-run.
 
 ## Email notifications
 
-Optional. Configure via:
+Optional. Variables:
 
 | Variable | Default | Purpose |
 | :-- | :-- | :-- |
@@ -87,17 +87,17 @@ Optional. Configure via:
 | `SMTP_PASSWORD` | *(empty)* | SMTP password |
 | `SMTP_FROM` | `colliderml@noreply.example` | Sender address |
 
-If `SMTP_HOST` is unset, email is silently skipped. Errors are logged
-but never propagated (fire-and-forget).
+If `SMTP_HOST` is unset, email is skipped. Send errors are logged and
+ignored.
 
-Triggers: job completion sends a plain-text email with the request ID,
-channel, event count, and a `colliderml.load()` code snippet pointing
-at the output dataset.
+On job completion, a plain-text email is sent with the request ID,
+channel, event count, and a `colliderml.load()` snippet for the output
+dataset.
 
 ## Supabase notes
 
-- Use the **Session mode** connection string (port 5432), not the
-  Transaction mode pooler (port 6543). `asyncpg` uses prepared
-  statements which require session-level state.
-- The `monthly_usage` view uses `date_trunc('month', CURRENT_DATE)` so
-  it resets automatically on the 1st of each month.
+- Use the Session mode connection string (port 5432), not the
+  Transaction mode pooler (port 6543); `asyncpg` prepared statements
+  require session-level state.
+- The `monthly_usage` view uses `date_trunc('month', CURRENT_DATE)` and
+  resets on the 1st of each month.

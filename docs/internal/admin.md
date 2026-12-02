@@ -4,28 +4,25 @@ search: false
 
 # Admin Dashboard
 
-The **colliderml-admin** Space is a private Gradio app that exposes
-operator controls for the ColliderML backend. It lives in
-`colliderml-production/spaces/colliderml-admin/` and is deployed to
-a HuggingFace Space gated behind a shared admin token.
+The **colliderml-admin** Space (`colliderml-production/spaces/colliderml-admin/`)
+is a private Gradio app for backend administration, gated by a shared
+admin token.
 
 ## Authentication
 
-The Space shows a login box on load. Enter the `ADMIN_TOKEN` value
-(the same secret set as an env var on the backend). All subsequent API
-calls include `X-Admin-Token: <token>` in the request header.
+Enter `ADMIN_TOKEN` (matching the backend env var) in the login box.
+Subsequent API requests send `X-Admin-Token: <token>`.
 
-Backend URL is read from the `COLLIDERML_BACKEND` env var (default:
+The backend URL comes from `COLLIDERML_BACKEND` (default:
 `https://api.colliderml.com`).
 
 ## Tabs
 
 ### Usage
 
-- **Refresh** button fetches `GET /admin/usage?limit=50`
-- Displays a bar chart of the top 50 users ranked by node-hours consumed
-  this calendar month
-- Summary line: total node-hours, total requests
+Clicking **Refresh** fetches `GET /admin/usage?limit=50` and plots a bar
+chart of the top 50 users by node-hours consumed this calendar month,
+with a summary of total node-hours and total requests.
 
 ### Analytics
 
@@ -49,27 +46,24 @@ Grants are recorded in `credit_transactions` with `reason=admin_grant`.
 
 ### Kill switch
 
-Two buttons:
-
 | Button | Effect |
 | :-- | :-- |
-| **FREEZE** | `POST /admin/freeze?frozen=true` — all new simulation submissions return 503 |
-| **UNFREEZE** | `POST /admin/freeze?frozen=false` — resume normal operation |
+| **FREEZE** | `POST /admin/freeze?frozen=true`: new simulation submissions return 503 |
+| **UNFREEZE** | `POST /admin/freeze?frozen=false`: resumes normal operation |
 
-The freeze flag lives in `global_config.submissions_frozen`. It does
-**not** cancel jobs already in flight — only prevents new ones.
+The freeze flag is stored in `global_config.submissions_frozen`. It
+rejects new submissions without cancelling jobs in flight.
 
 ## Kill switch procedure
 
-When something goes wrong (runaway costs, NERSC outage, security
-incident):
+During an incident (runaway costs, NERSC outage, security incident):
 
-1. Click **FREEZE** in the admin Space (or `curl -X POST /admin/freeze?frozen=true -H "X-Admin-Token: ..."`)
-2. Investigate the issue
-3. If needed, **Ban** specific users
-4. Fix the root cause
-5. Click **UNFREEZE** to resume
-6. Optionally **Grant** refunds to affected users
+1. Click **FREEZE** (or run `curl -X POST /admin/freeze?frozen=true -H "X-Admin-Token: ..."`).
+2. Investigate the issue.
+3. **Ban** specific users if needed.
+4. Fix the root cause.
+5. Click **UNFREEZE** to resume.
+6. Optionally **Grant** refunds to affected users.
 
 ## Deployment
 
