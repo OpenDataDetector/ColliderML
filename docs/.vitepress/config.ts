@@ -38,6 +38,7 @@ const config = defineConfig({
             { text: 'CLI', link: '/library/cli' },
             { text: 'Loading', link: '/library/loading' },
             { text: 'Exploding', link: '/library/exploding' },
+            { text: 'Linking', link: '/library/linking' },
             { text: 'Physics utilities', link: '/library/physics' },
             { text: 'Simulate', link: '/library/simulate' },
             { text: 'Remote (SaaS)', link: '/library/remote' },
