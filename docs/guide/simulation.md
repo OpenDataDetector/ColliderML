@@ -404,7 +404,7 @@ venv/bin/colliderml simulate --preset ttbar-pflow-quick --output ./ttbar_pflow
 - Keep the cache, the output and the images on `/tmp`. The AFS home quota
   is a few GB, and the images and the cache need about 36 GB. The lxplus
   nodes we used keep rootless Podman images in `/tmp/$USER/containers`
-  already; if `podman info --format '{{.Store.GraphRoot}}'` shows a path
+  already; if the `graphRoot` line of `podman info` shows a path
   under `/afs`, set `COLLIDERML_CONTAINER_STORAGE=/tmp/$USER/containers`.
   `colliderml` warns when the cache is on AFS.
 - `/tmp` belongs to one node, and a new login can land on another one. There
