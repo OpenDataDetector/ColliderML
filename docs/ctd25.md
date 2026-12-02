@@ -12,7 +12,7 @@
 
 **Location:** Tokyo, Japan
 
-If you visited our poster during CTD25, thank you for your interest! For more information about the conference, please visit the [CTD25 website](https://indico.cern.ch/event/1499357/).
+Conference page: [CTD25 website](https://indico.cern.ch/event/1499357/).
 
 ## Abstract
 
@@ -20,21 +20,19 @@ With the recent release of the OpenDataDetector High-Luminosity Physics Benchmar
 
 ## Getting the Data
 
-The ColliderML dataset is available through a lightweight library, accessing a NERSC Public Portal. For instructions on downloading and using the data, please visit the [ColliderML homepage](https://opendatadetector.github.io/ColliderML/).
+The dataset is distributed via a Python library accessing a NERSC Public Portal. Download and usage instructions are on the [ColliderML homepage](https://opendatadetector.github.io/ColliderML/).
 
 ## Acknowledgments
 
-This work is made possible by a generous NERSC computing allocation: This research used resources of the National Energy Research Scientific Computing Center, a DOE Office of Science User Facility supported by the Office of Science of the U.S. Department of Energy under Contract No. DE-AC02-05CH11231 using NERSC award HEP-ERCAP0034031.
+This research used resources of the National Energy Research Scientific Computing Center, a DOE Office of Science User Facility supported by the Office of Science of the U.S. Department of Energy under Contract No. DE-AC02-05CH11231 using NERSC award HEP-ERCAP0034031.
 
-DM is supported by Danish Data Science Academy, which is funded by the Novo Nordisk Foundation (NNF21SA0069429)
+DM is supported by Danish Data Science Academy, which is funded by the Novo Nordisk Foundation (NNF21SA0069429).
 
 ## Bugs and Feedback
 
-If you encounter any bugs or have any feedback, please [open an issue](https://github.com/OpenDataDetector/ColliderML/issues) on the GitHub repository. You can also contact [daniel.thomas.murnane@cern.ch](mailto:daniel.thomas.murnane@cern.ch).
+Report bugs or feedback by [opening an issue](https://github.com/OpenDataDetector/ColliderML/issues) on GitHub or emailing [daniel.thomas.murnane@cern.ch](mailto:daniel.thomas.murnane@cern.ch).
 
 ## References
-
-The below references are cited in the ColliderML CTD25 contribution.
 
 [1]  ATLAS Collaboration, "**Transforming Jet Flavour Tagging at ATLAS,**" arXiv:2505.19689, CERN-EP-2025-103 (2025). \
 [2]  CMS Collaboration, "**Run 3 performance and advances in heavy-flavor jet tagging in CMS,**" arXiv:2412.05863 (2024). \
@@ -49,7 +47,7 @@ The below references are cited in the ColliderML CTD25 contribution.
 
 ## Citation
 
-If you use the ColliderML dataset in your research, please cite:
+If you use the ColliderML dataset, cite:
 ```bibtex
 @conference{colliderml-ctd25,
   title={The Impact of Low-Level Detector Data on Physics Reconstruction Performance},

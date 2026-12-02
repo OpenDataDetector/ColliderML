@@ -1,6 +1,6 @@
 # Benchmarks
 
-Benchmarks live under the top-level `benchmarks/` directory and focus on **download speed**.
+Download-speed benchmarks are in `benchmarks/`.
 
 ## Download benchmark runner
 
@@ -10,11 +10,11 @@ Run locally:
 python benchmarks/download_benchmark.py --help
 ```
 
-Typical usage benchmarks a small, deterministic subset (e.g. a fixed set of configs and one shard each) and writes machine-readable JSON output.
+A typical run benchmarks a small, deterministic subset (fixed configs, one shard each) and writes JSON output.
 
 ## CI integration
 
-GitHub Actions runs a lightweight benchmark in **warn-only** mode to detect large regressions without flaking CI due to network variability.
+GitHub Actions runs a lightweight benchmark in warn-only mode to catch large regressions without failing CI on network variability.
 
 See:
 

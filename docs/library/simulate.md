@@ -1,9 +1,8 @@
 # `colliderml.simulate`
 
-API reference for the simulation subsystem. For the conceptual overview
-(container runtimes, caching, the pipeline stages) see
-[Local Simulation](../guide/simulation.md); for the SaaS variant see
-[Remote Simulation](../guide/remote-simulation.md).
+API reference for simulation. For container runtimes, caching, and
+pipeline stages see [Local Simulation](../guide/simulation.md); for the
+SaaS backend see [Remote Simulation](../guide/remote-simulation.md).
 
 ## Top-level entry point
 
@@ -35,59 +34,56 @@ Runs the full pipeline for one (channel, events, pileup) configuration.
 
 **Parameter semantics**
 
-- `preset` — name of a bundled preset (see
-  [`load_presets()`](#list_presets)), or a [`Preset`](#preset-dataclass)
-  instance. Supplies defaults for `channel`, `events`, `pileup` and
+- `preset`: name of a bundled preset (see
+  [`load_presets()`](#list_presets)) or a [`Preset`](#preset-dataclass)
+  instance. Supplies defaults for `channel`, `events`, `pileup`, and
   `particle_flow`.
-- Explicit `channel` / `events` / `pileup` **always win** over the preset's
-  values. Pass just one (e.g. `pileup=40`) to tweak a preset without
-  defining a new one.
-- `output_dir` defaults to
+- Explicit `channel`, `events`, and `pileup` values override the preset;
+  pass any subset (e.g. `pileup=40`) to modify a preset.
+- `output_dir`: defaults to
   `./colliderml_output/<channel>_pu<pileup>_<events>evt/`.
-- `seed` is forwarded to every stage. With the two-thread default, runs
-  with the same seed are not always identical: of four `ttbar-pflow-quick`
-  runs with seed 42, three gave identical tables, and one had the same
-  generator output (`merged_events.hepmc3`) but different tables from the
-  Geant4 stage on.
-- `image` is the sim image (generation, Geant4, ACTS tracking, packaging)
-  and `reco_image` the reco image (calorimeter digitisation and Pandora).
-  Both default to the [pinned versions](#pinned-pipeline-versions).
-- `particle_flow=True` continues after tracking: truth particle tables,
-  calorimeter digitisation and Pandora particle flow, and the final
-  parquet tables under `<output_dir>/parquet/`. The default is the
-  preset's setting, or `False` without a preset. See
+- `seed`: forwarded to every stage. With the two-thread default, runs
+  with the same seed are not always identical. Of four `ttbar-pflow-quick`
+  runs with seed 42, three gave identical tables; one had the same
+  generator output (`merged_events.hepmc3`) but differed from Geant4 on.
+- `image`, `reco_image`: sim image (generation, Geant4, ACTS tracking,
+  packaging) and reco image (calorimeter digitisation and Pandora). Both
+  default to the [pinned versions](#pinned-pipeline-versions).
+- `particle_flow`: when `True`, continues after tracking through truth
+  particle tables, calorimeter digitisation, Pandora particle flow, and
+  final parquet tables under `<output_dir>/parquet/`. Defaults to the
+  preset's value, or `False` without a preset. See
   [Local Simulation](../guide/simulation.md#run-the-full-chain).
-- `threads` sets the Geant4 and ACTS threads, `pandora_processes` the
-  number of concurrent Pandora processes. `threads` defaults to 2, the
-  minimum (with one thread the Geant4 step of the pinned sim image writes
-  every event twice), `pandora_processes` to 1. One Pandora
-  process needs about 2 GB without pile-up and about 6 GB at
-  pile-up 200.
-- `remote=True` submits to the SaaS backend instead of running locally —
-  requires `pip install "colliderml[remote]"` and a valid HuggingFace
-  token. See [`colliderml.remote`](./remote.md) for the SaaS client.
-- `run_id` names the subdirectory under `output_dir/runs/`. Runs without
-  particle flow can share an `output_dir` under different `run_id`s. A
-  particle-flow run must keep the default `"0"` and needs an `output_dir`
-  of its own. `simulate()` raises `FileExistsError` if the run is already
-  there.
-- `prod_root` lets advanced callers point at a pre-existing
-  `colliderml-production` checkout. Leave `None` for the default
-  auto-clone behaviour.
-- `runtime` forces a container runtime (`"docker"`, `"podman"` or
-  `"podman-hpc"`); auto-detected otherwise.
-- `quiet=True` suppresses per-stage progress messages; the logs of the stages themselves are still printed.
+- `threads`, `pandora_processes`: Geant4/ACTS thread count and concurrent
+  Pandora processes. `threads` defaults to 2 (the minimum; with one thread
+  the pinned sim image's Geant4 step writes every event twice);
+  `pandora_processes` defaults to 1. One Pandora process uses about 2 GB
+  without pile-up and about 6 GB at pile-up 200.
+- `remote`: when `True`, submits to the SaaS backend instead of running
+  locally. Requires `pip install "colliderml[remote]"` and a HuggingFace
+  token; see [`colliderml.remote`](./remote.md).
+- `run_id`: subdirectory name under `output_dir/runs/`. Non-particle-flow
+  runs can share an `output_dir` under different `run_id`s. A
+  particle-flow run must keep the default `"0"` and use its own
+  `output_dir`. `simulate()` raises `FileExistsError` if the run already
+  exists.
+- `prod_root`: path to an existing `colliderml-production` checkout.
+  Leave `None` for the default auto-clone behaviour.
+- `runtime`: forces `"docker"`, `"podman"`, or `"podman-hpc"`;
+  auto-detected otherwise.
+- `quiet`: when `True`, suppresses per-stage progress messages; stage logs
+  are still printed.
 
 **Errors**
 
-- `ValueError` - neither preset nor explicit channel is supplied, the
-  channel is unknown, or `remote=True` is combined with particle flow.
-- `ContainerRuntimeError` — no container runtime is available and
+- `ValueError`: neither preset nor channel supplied, unknown channel, or
+  `remote=True` combined with particle flow.
+- `ContainerRuntimeError`: no container runtime available and
   `remote=False`.
-- `RuntimeError` — a pipeline stage exited non-zero.
-- `FileExistsError` - the output directory already holds the run.
-- `FileNotFoundError` - the production checkout lacks the script or the
-  config of a stage.
+- `RuntimeError`: a pipeline stage exited non-zero.
+- `FileExistsError`: the run already exists in `output_dir`.
+- `FileNotFoundError`: the production checkout is missing a stage script
+  or config.
 
 **Example**
 
@@ -121,22 +117,22 @@ class SimulationResult:
 
 | Field | Meaning |
 | :-- | :-- |
-| `channel` | Physics channel that was simulated. |
+| `channel` | Simulated physics channel. |
 | `events` | Requested event count (actual may differ slightly for some channels). |
 | `pileup` | Pileup level. |
-| `output_dir` | The directory you passed (or the computed default). |
-| `run_dir` | `<output_dir>/runs/<run_id>/` — the per-run artefact directory. |
+| `output_dir` | Passed output directory (or computed default). |
+| `run_dir` | `<output_dir>/runs/<run_id>/`, per-run artefact directory. |
 | `stages` | One `StageRun(name, stage, returncode)` per executed stage. |
-| `remote_request_id` | Only set when `remote=True`; the backend's request ID. |
-| `particle_flow` | Whether the run included particle flow and the final tables. |
+| `remote_request_id` | Backend request ID (set only when `remote=True`). |
+| `particle_flow` | Whether particle flow and final tables were produced. |
 
 Properties and methods:
 
-- `parquet_dir` → `<output_dir>/parquet/`, the final tables of a
-  particle-flow run, laid out as `{truth,reco}/<table>/*.parquet`.
-- `list_files()` → sorted `list[Path]` of every file under `run_dir`.
-- `tables()` → `dict[str, list[Path]]` of the final parquet files by table
-  name (`"pfos"`, `"tracks"`, ...); empty for a run without particle flow.
+- `parquet_dir`: `<output_dir>/parquet/`, final tables of a particle-flow
+  run laid out as `{truth,reco}/<table>/*.parquet`.
+- `list_files()`: sorted `list[Path]` of every file under `run_dir`.
+- `tables()`: `dict[str, list[Path]]` of final parquet files by table name
+  (`"pfos"`, `"tracks"`, ...); empty without particle flow.
 
 ## `Preset` dataclass
 
@@ -153,13 +149,12 @@ class Preset:
 
 Helper methods:
 
-- `as_dict()` — plain dict view for JSON/YAML serialisation.
+- `as_dict()`: plain dict view for JSON/YAML serialisation.
 
 ## `load_presets() -> dict[str, Preset]` { #list_presets }
 
-Loads the bundled preset catalogue from the package's `presets.yaml`. The
-file ships as package data, so it works in editable installs, wheels, and
-sdists alike.
+Loads the bundled preset catalogue from `presets.yaml` (shipped as package
+data for editable installs, wheels, and sdists).
 
 ```python
 from colliderml.simulate import load_presets
@@ -170,8 +165,8 @@ for name, preset in sorted(catalogue.items()):
 
 ## `resolve_preset(name, presets=None) -> Preset`
 
-Looks up a single preset by name. Raises `ValueError` with the full list
-of available names on a miss — so typos surface immediately.
+Looks up a preset by name; raises `ValueError` listing all available names
+on a miss.
 
 ## Pinned pipeline versions
 
@@ -214,38 +209,34 @@ prod = clone_colliderml_production()
 print("cloned to:", prod)
 ```
 
-**Overriding the pinned ref** — set the `COLLIDERML_PRODUCTION_REF`
-environment variable before calling `simulate()`. This is the supported
-way for pipeline developers to test an in-flight branch without editing
-the library.
+To test another branch without editing the library, set
+`COLLIDERML_PRODUCTION_REF` before calling `simulate()`.
 
-**Forcing a re-clone** — pass `force_refresh=True` to
-`clone_colliderml_production`, or delete the cache directory and let
-`simulate()` rebuild it.
+To force a re-clone, pass `force_refresh=True` to
+`clone_colliderml_production`, or delete the cache directory so
+`simulate()` clones it again.
 
 ## Container runtime helpers
 
-All exported from `colliderml.simulate.docker`:
+Exported from `colliderml.simulate.docker`:
 
 | Function | Purpose |
 | :-- | :-- |
 | `get_container_runtime()` | Return `"docker"`, `"podman-hpc"` or `"podman"`, whichever is found first in that order; raise `ContainerRuntimeError` if none is installed. |
-| `check_runtime_available(runtime=None)` | Verify the runtime's daemon is actually reachable (`runtime info`). |
+| `check_runtime_available(runtime=None)` | Verify the runtime daemon is reachable (`runtime info`). |
 | `check_image_available(image, *, runtime=None)` | Return `True` iff the image is already pulled locally. |
 | `pull_image(image=None, *, interactive=True, runtime=None)` | Pull the image (default: the pinned sim image), prompting before the download when running on a tty. Unpacked, the sim image is 6 GB and the reco image 27 GB. |
 | `default_cache_root()` | `$COLLIDERML_CACHE`/`simulate` or `~/.cache/colliderml/simulate` if unset. |
 | `clone_colliderml_production(cache_root=None, *, ref=None, force_refresh=False)` | Clone or refresh the production repo at the pinned ref. |
 | `run_pipeline(...)` | Low-level multi-stage runner used by `simulate()`. |
 
-You rarely need to call these directly — they are documented here so
-that users debugging CI failures or writing their own orchestrators
-can see the primitives.
+These primitives are primarily for debugging CI failures or writing custom
+orchestrators.
 
 ## Pipeline introspection
 
-`colliderml.simulate.pipeline` exposes the channel→stages mapping that
-`simulate()` uses internally. Useful when you want to reason about what
-would run *before* spinning up a container:
+`colliderml.simulate.pipeline` exposes the channel-to-stages mapping used
+by `simulate()` for inspecting stages before starting a container:
 
 ```python
 from colliderml.simulate.pipeline import (
@@ -264,7 +255,7 @@ for stage in get_channel_stages("ttbar", particle_flow=True):
 image it runs in (`"sim"` or `"reco"`). `generate_stage_manifest` raises
 `FileNotFoundError` if the production checkout lacks the config of a stage.
 
-And to preview the manifest that will be handed to the container runner:
+Preview the stage manifest passed to the container runner:
 
 ```python
 from pathlib import Path
@@ -278,7 +269,7 @@ for step in generate_stage_manifest("higgs_portal", prod_root=prod):
 
 ## See also
 
-- [Local Simulation guide](../guide/simulation.md): running the full chain, start to finish
+- [Local Simulation guide](../guide/simulation.md): running the full chain
 - [Remote Simulation guide](../guide/remote-simulation.md): SaaS variant
-- [`colliderml.load()`](./loading.md): load the released dataset
-- [Benchmark tasks](./tasks.md): score simulated events against a task
+- [`colliderml.load()`](./loading.md): loading the released dataset
+- [Benchmark tasks](./tasks.md): scoring simulated events

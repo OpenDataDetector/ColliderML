@@ -3,31 +3,25 @@
 **Live:** [huggingface.co/spaces/murnanedaniel/colliderml-simulation-form](https://huggingface.co/spaces/murnanedaniel/colliderml-simulation-form)
 **Source:** [`spaces/simulation-form/`](https://github.com/OpenDataDetector/ColliderML/tree/main/spaces/simulation-form)
 
-A graphical front door for the SaaS simulation backend. Two tabs:
+Web interface for the SaaS simulation backend, sharing the same queue as
+[`colliderml.simulate(remote=True)`](../library/simulate.md).
 
-1. **Simulate** — a form with dropdowns for channel, events, and pileup.
-   Submit, get a request ID, then hit **Refresh status** to poll until
-   the job completes.
-2. **Chat** — a natural-language interface backed by Claude that can
-   estimate compute costs, check your credit balance, and submit jobs
-   on your behalf after you confirm.
-
-Both tabs talk to the same backend that the
-[`colliderml.simulate(remote=True)`](../library/simulate.md) Python API
-uses. Whichever entry point you pick, you end up in the same queue.
+| Tab | Purpose |
+| :-- | :-- |
+| Simulate | Form with dropdowns for channel, events, and pileup. Submitting returns a request ID; click **Refresh status** to poll until completion. |
+| Chat | Natural-language interface backed by Claude to estimate compute costs, check credit balance, and submit jobs after confirmation. |
 
 ## Authentication
 
-Authentication is HuggingFace OAuth. Click **Sign in with HuggingFace**
-and the Space receives a scoped token that it forwards as a bearer
-credential to the backend. The backend verifies the token, checks
-quotas, and charges your credit balance.
+Sign in via HuggingFace OAuth (**Sign in with HuggingFace**). The Space
+forwards the scoped token as a bearer credential to the backend, which
+verifies the token, checks quotas, and deducts credits.
 
-Every user starts with 10 credits on first sign-in. See
-[Remote Simulation](../guide/remote-simulation.md#credits) for the
-credit economics.
+New accounts start with 10 credits. See
+[Remote Simulation](../guide/remote-simulation.md#credits) for credit
+pricing.
 
-## The form tab
+## Form tab
 
 | Field | Meaning |
 | :-- | :-- |
@@ -36,40 +30,38 @@ credit economics.
 | Pileup | Pileup level in steps of 10, up to 200 (HL-LHC) |
 | Seed | Random seed forwarded to every stage (default 42) |
 
-After submission the UI shows:
+After submission, the UI displays:
 
-- the backend's assigned request ID,
-- an estimated cost in credits,
-- an estimated wall-clock completion time,
-- a note if the request was deduplicated against an existing run
-  (zero credits in that case).
+- the assigned request ID
+- estimated cost in credits
+- estimated wall-clock completion time
+- whether the request was deduplicated against an existing run (zero credits)
 
-## The chat tab
+## Chat tab
 
-The chat agent is Claude (`claude-sonnet-4-6`) with three tools:
+Uses Claude (`claude-sonnet-4-6`) with three tools:
 
-- `check_balance` — queries `/v1/me` and reports credits remaining.
-- `estimate_compute` — dry-runs the backend's capacity estimate and
-  returns credits + estimated minutes.
-- `submit_simulation` — posts to `/v1/simulate`. The system prompt
-  requires the agent to confirm cost + parameters with the user before
-  calling this tool.
+- `check_balance`: queries `/v1/me` and reports remaining credits.
+- `estimate_compute`: dry-runs the capacity estimate and returns credits
+  and estimated minutes.
+- `submit_simulation`: posts to `/v1/simulate`. The system prompt requires
+  confirming cost and parameters with the user before calling this tool.
 
-The chat tab only works if the Space has `ANTHROPIC_API_KEY` set as a
-Space-level secret. Without it the chat tab shows a "not configured"
-message but the rest of the Space still works.
+Requires `ANTHROPIC_API_KEY` as a Space-level secret. Without it, the Chat
+tab shows a "not configured" message while the Simulate tab continues to
+work.
 
 ## Required Space secrets
 
 | Secret | Purpose |
 | :-- | :-- |
 | `COLLIDERML_BACKEND` | Backend URL; defaults to `https://api.colliderml.com` |
-| `ANTHROPIC_API_KEY` | Needed for the Chat tab; without it the tab degrades gracefully |
+| `ANTHROPIC_API_KEY` | Required for the Chat tab; omitting it disables only that tab |
 
-Set these in the Space settings on HuggingFace after the first automated
+Set these in the HuggingFace Space settings after the first automated
 sync (see [Deployment workflow](./overview.md#deployment-workflow)).
 
-## Running it locally
+## Running locally
 
 ```bash
 cd spaces/simulation-form
@@ -79,14 +71,11 @@ export ANTHROPIC_API_KEY=sk-ant-...               # optional, only for the Chat 
 python app.py
 ```
 
-Use a HuggingFace token instead of OAuth for local testing — see the
-`fetch_me` call in `app.py` for where to inject one.
+For local testing, use a HuggingFace token instead of OAuth; see
+`fetch_me` in `app.py` for where to inject it.
 
 ## See also
 
-- [Remote Simulation guide](../guide/remote-simulation.md) — the CLI
-  equivalent of this Space
-- [`colliderml.simulate`](../library/simulate.md) — the Python API it
-  mirrors
-- [`colliderml.remote`](../library/remote.md) — the client library
-  the backend speaks to
+- [Remote Simulation guide](../guide/remote-simulation.md): CLI equivalent
+- [`colliderml.simulate`](../library/simulate.md): Python API
+- [`colliderml.remote`](../library/remote.md): backend client library

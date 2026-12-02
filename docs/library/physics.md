@@ -1,10 +1,10 @@
 # Physics utilities
 
-These utilities operate on ColliderML tables (Polars DataFrame/LazyFrame) and are designed to preserve physical consistency.
+Utilities operating on ColliderML tables (Polars DataFrame/LazyFrame) while preserving physical consistency.
 
 ## Pileup subsampling
 
-Subsample full-pileup events down to a target number of vertices.
+Subsample full-pileup events to a target number of vertices.
 
 Semantics:
 
@@ -19,12 +19,12 @@ tables_sub = subsample_pileup(tables, target_vertices=50)
 ```
 
 `tables` is a dict of tables such as `frames` from [Loading](./loading.md).
-The filtering runs Python code per event: for 200 ttbar events without
+Filtering runs in Python per event: for 200 ttbar events without
 pile-up it took about 4 minutes and 10 GB of memory.
 
 ## Decay traversal labels
 
-Assign a per-particle label identifying the primary ancestor in the decay chain:
+Label each particle with its primary ancestor in the decay chain:
 
 ```python
 from colliderml.physics import assign_primary_ancestor
@@ -34,7 +34,7 @@ particles_labeled = assign_primary_ancestor(frames["particles"])
 
 ## Calorimeter calibration
 
-Calibration can be applied to calo hit energies (and optionally contribution energies).
+Apply calibration to calo hit energies (and optionally contribution energies).
 
 ### Default ODD calibration
 
@@ -46,7 +46,7 @@ calo_cal = apply_calo_calibration(frames["calo_hits"], odd_default_calo_calibrat
 
 ### YAML-based calibration
 
-You can also provide a YAML mapping keyed by detector IDs or region names:
+Provide a YAML mapping keyed by detector IDs or region names:
 
 ```yaml
 detector_scale:

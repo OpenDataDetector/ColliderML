@@ -1,27 +1,25 @@
 # HuggingFace Spaces
 
-ColliderML ships four public HuggingFace Spaces, each a lightweight
-Gradio frontend for a different slice of the platform. The code lives
-under [`spaces/`](https://github.com/OpenDataDetector/ColliderML/tree/main/spaces)
-in this repository and is auto-synced to HuggingFace on every push to
-`main` (staging previews sync on every push to `staging`) via the
-`sync-spaces.yml` workflow.
+ColliderML provides four public Gradio Spaces under
+[`spaces/`](https://github.com/OpenDataDetector/ColliderML/tree/main/spaces).
+The `sync-spaces.yml` workflow syncs them to HuggingFace on pushes to `main`,
+and staging previews on pushes to `staging`.
 
 ## The four Spaces
 
-| Space | What it does | Needs login? |
+| Space | Purpose | Login |
 | :-- | :-- | :-- |
 | [Event Display](./event-display.md) | Interactive 3D viewer for single events | No |
 | [Simulation Form](./simulation-form.md) | Submit custom simulations via form or chat agent | HuggingFace OAuth |
-| [Leaderboard](./leaderboard.md) | Browse + submit to benchmark task leaderboards | HuggingFace OAuth for submission |
+| [Leaderboard](./leaderboard.md) | Browse and submit to benchmark task leaderboards | HuggingFace OAuth for submission |
 | [Model Zoo](./model-zoo.md) | Browse HF models tagged `colliderml` | No |
 
-A fifth Space — `colliderml-admin` — is **private** and lives in the
-[`colliderml-production`](https://github.com/OpenDataDetector/colliderml-production)
-repository instead. It exposes operator controls (credit grants, user
-bans, kill switch) and is gated behind a separate admin token.
+A fifth, private Space (`colliderml-admin`) lives in
+[`colliderml-production`](https://github.com/OpenDataDetector/colliderml-production).
+It provides operator controls (credit grants, user bans, kill switch) behind a
+separate admin token.
 
-## How the Spaces fit the platform
+## Architecture
 
 ```
 ┌──────────────────────┐         ┌──────────────────────┐
@@ -49,19 +47,18 @@ bans, kill switch) and is gated behind a separate admin token.
                 └─────────────────┘
 ```
 
-The Spaces **never talk to NERSC directly** — every button in every Space
-is a thin wrapper around a backend HTTP endpoint. The backend does all
-the authentication, quota enforcement, credit accounting, and actual
-SFAPI dispatch.
+Spaces never contact NERSC directly; every action calls a backend HTTP
+endpoint. The backend performs authentication, quota enforcement, credit
+accounting, and SFAPI dispatch.
 
-This means the same features are available whether you reach for the
-pip package or a Space: `colliderml simulate --remote` and the
-Simulation Form Space both POST to `/v1/simulate`; `colliderml.tasks.submit`
-and the Leaderboard Space both POST to `/v1/benchmark/<task>/submit`.
+The pip package and Spaces call the same endpoints: `colliderml simulate --remote`
+and the Simulation Form Space both POST to `/v1/simulate`;
+`colliderml.tasks.submit` and the Leaderboard Space both POST to
+`/v1/benchmark/<task>/submit`.
 
-## Embedding a Space in your own site
+## Embedding a Space
 
-HuggingFace Spaces have a built-in iframe embed:
+Embed a Space with an iframe:
 
 ```html
 <iframe
@@ -72,13 +69,13 @@ HuggingFace Spaces have a built-in iframe embed:
 </iframe>
 ```
 
-The four public Spaces carry `hf_oauth: true` where needed and an
-Apache-2.0 license, so they're safe to embed in papers, blog posts, or
-lab pages. Please keep the attribution link visible.
+The four public Spaces set `hf_oauth: true` where needed and use the
+Apache-2.0 license, so they can be embedded in papers, blog posts, or
+lab pages. Keep the attribution link visible.
 
 ## Running a Space locally
 
-Each Space is a self-contained Gradio app:
+Each Space is a standalone Gradio app:
 
 ```bash
 cd spaces/event-display
@@ -87,17 +84,14 @@ python app.py
 # Open http://localhost:7860
 ```
 
-For Spaces that need backend auth (`simulation-form`, `leaderboard`), set
-`COLLIDERML_BACKEND=http://localhost:8000` to point at a local backend
-checkout, and supply a HuggingFace token via env var instead of OAuth.
+For Spaces requiring backend auth (`simulation-form`, `leaderboard`), set
+`COLLIDERML_BACKEND=http://localhost:8000` for a local backend checkout
+and pass a HuggingFace token via env var instead of OAuth.
 
 ## Deployment workflow
 
 `.github/workflows/sync-spaces.yml` (landing in commit B7 of the v0.4.0
-migration) matrix-builds every directory under `spaces/` and pushes it
-to the corresponding HuggingFace Space via `huggingface_hub.upload_folder`.
-On `staging` pushes the Spaces are synced to suffixed variants
-(`-staging`) so you can preview changes without clobbering the
-production Space.
-
-See the individual Space pages for each one's specifics.
+migration) matrix-builds every directory under `spaces/` and uploads it
+via `huggingface_hub.upload_folder`. Pushes to `staging` sync to
+`-staging` suffixed Spaces to preview changes without overwriting
+production.
