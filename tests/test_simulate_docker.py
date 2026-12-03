@@ -494,6 +494,10 @@ def test_a_commit_ref_and_a_ref_with_a_slash(tmp_path: Path, origin: Path) -> No
     other = clone_colliderml_production(cache_root=cache, ref="Feature/x")
     assert other.name.lower() != checkout.name.lower() and (other / "version.txt").read_text() == "v2"
     assert (checkout / "version.txt").read_text() == "v1"
+    full = clone_colliderml_production(cache_root=cache, ref="refs/heads/Feature/x")
+    assert (full / "version.txt").read_text() == "v2"
+    short = clone_colliderml_production(cache_root=cache, ref=sha[:10])
+    assert (short / "version.txt").read_text() == "v1"
     long_ref = "b" * 250
     _run_git(origin, "branch", long_ref, "v2")
     assert (clone_colliderml_production(cache_root=cache, ref=long_ref) / "version.txt").read_text() == "v2"

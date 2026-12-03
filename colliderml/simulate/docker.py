@@ -500,6 +500,37 @@ def _commit(clone_dir: Path, rev: str) -> Optional[str]:
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
+def _new_checkout(directory: Path, ref: str) -> None:
+    """Fill the empty ``directory`` with the production repo at ``ref``, detached.
+
+    ``git fetch`` takes a tag, a branch, a full ``refs/...`` name or a commit
+    hash, so one shallow fetch serves them all. An abbreviated commit hash
+    needs the history: then all branches and tags are fetched and the hash
+    is resolved locally.
+    """
+    d = str(directory)
+    for args in (("init", "--quiet", d), ("-C", d, "remote", "add", "origin", COLLIDERML_PRODUCTION_REPO)):
+        out = _git(*args)
+        if out.returncode != 0:
+            raise ContainerRuntimeError(f"git {args[0]} failed in {directory}: {out.stderr.strip()}")
+    fetched = _git("-C", d, "fetch", "--quiet", "--depth", "1", "origin", ref, timeout=600)
+    if fetched.returncode == 0:
+        want = _commit(directory, "FETCH_HEAD")
+    else:
+        everything = _git("-C", d, "fetch", "--quiet", "--tags", "origin",
+                          "+refs/heads/*:refs/remotes/origin/*", timeout=600)
+        if everything.returncode != 0:
+            raise ContainerRuntimeError(
+                f"Failed to fetch {COLLIDERML_PRODUCTION_REPO}: {everything.stderr.strip()}"
+            )
+        want = _commit(directory, ref) or _commit(directory, f"origin/{ref}")
+    if want is None:
+        raise ContainerRuntimeError(f"{COLLIDERML_PRODUCTION_REPO} has no ref '{ref}'")
+    checkout = _git("-C", d, "checkout", "--quiet", "--detach", want)
+    if checkout.returncode != 0:
+        raise ContainerRuntimeError(f"Could not check out '{ref}' in {directory}: {checkout.stderr.strip()}")
+
+
 def clone_colliderml_production(
     cache_root: Optional[Path] = None,
     *,
@@ -552,22 +583,7 @@ def clone_colliderml_production(
         tmp = Path(tempfile.mkdtemp(dir=clone_dir.parent, prefix=".clone-"))
         try:
             print(f"Cloning {COLLIDERML_PRODUCTION_REPO} @ {target_ref} into {clone_dir} ...")
-            cloned = _git("clone", "--quiet", "--depth", "1", "--branch", target_ref,
-                          COLLIDERML_PRODUCTION_REPO, str(tmp), timeout=600)
-            if cloned.returncode != 0:
-                # --branch takes tags and branches; a commit needs the full history.
-                shutil.rmtree(tmp)
-                tmp.mkdir()
-                cloned = _git("clone", "--quiet", COLLIDERML_PRODUCTION_REPO, str(tmp), timeout=600)
-                if cloned.returncode != 0:
-                    raise ContainerRuntimeError(
-                        f"Failed to clone {COLLIDERML_PRODUCTION_REPO}: {cloned.stderr.strip()}"
-                    )
-                checkout = _git("-C", str(tmp), "checkout", "--quiet", "--detach", target_ref)
-                if checkout.returncode != 0:
-                    raise ContainerRuntimeError(
-                        f"{COLLIDERML_PRODUCTION_REPO} has no ref '{target_ref}': {checkout.stderr.strip()}"
-                    )
+            _new_checkout(tmp, target_ref)
             try:
                 os.rename(tmp, clone_dir)
             except OSError:
