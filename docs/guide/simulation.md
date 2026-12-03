@@ -119,8 +119,8 @@ reconstruction image.
 2. You are asked before each image is pulled. In a non-interactive session
    the pull goes ahead.
 3. The pipeline code (`colliderml-production`) is cloned into
-   `~/.cache/colliderml/simulate/`, at the version this release of the
-   library is pinned to.
+   `~/.cache/colliderml/simulate/production/<ref>/`, at the version this
+   release of the library is pinned to.
 4. For ttbar, the MadGraph process compiled in the pinned sim image (382 MB)
    is downloaded into the same cache and checked against its sha256. The
    MadGraph Init stage, which compiles it, is then skipped. If the download
@@ -501,7 +501,8 @@ Everything is under `$COLLIDERML_CACHE` (default `~/.cache/colliderml/`):
 
 ```
 ~/.cache/colliderml/simulate/
-├── colliderml-production/          # pinned clone of the pipeline code
+├── production/
+│   └── pipeline-v0.3.3/            # the pipeline code, one checkout per version
 ├── madgraph/                       # compiled MadGraph processes, named by sha256 (382 MB for ttbar)
 └── container_cache/
     └── g4data/                     # Geant4 physics data (~2 GB)
@@ -551,7 +552,7 @@ the released data, keep the pinned versions.
 | `No container runtime on PATH` | Install Docker or Podman, or run remotely with `simulate(..., remote=True)` |
 | `daemon is not responding` | Start Docker Desktop on macOS and Windows, or the `dockerd` service on Linux; `docker info` shows whether it runs |
 | The first run stays at `Pulling ...` | The images are 6 GB and 27 GB. Let the pull finish; later runs reuse them |
-| `... has no scripts/cli/docker_stage_env.sh`, or `... not found: the colliderml-production checkout at ...` | The cached pipeline code does not match this version of the library. Delete `~/.cache/colliderml/simulate/colliderml-production/` and run again |
+| `... has no scripts/cli/docker_stage_env.sh`, or `... not found: the colliderml-production checkout at ...` | The cached pipeline code does not match this version of the library. Delete that checkout (under `~/.cache/colliderml/simulate/production/`) and run again |
 | `... already holds a run` | `simulate()` does not write into an output directory that has results in it. Choose a new `output_dir` |
 | `Permission denied` for `/workspace/...`, `lchown ... invalid argument`, or `pasta failed ... /dev/net/tun` | Podman errors that the options in [Podman settings](#podman-settings) avoid. Check that the run printed them, and that `pip show colliderml` reports 0.5.1 or later |
 | `MadGraph Generation wrote N showered events ..., fewer than ...` | The merging kept fewer events than the run needs. Run again with another `seed` |

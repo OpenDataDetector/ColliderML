@@ -13,6 +13,7 @@ Or just the runtime smoke test (no network needed)::
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -414,58 +415,104 @@ def test_run_pipeline_routes_stages_to_their_image(
     assert not (tmp_path / "prod" / ".cache").exists()
 
 
-def _fake_git(monkeypatch: pytest.MonkeyPatch, outcomes: dict) -> list:
-    """Replace subprocess.run in the docker module; outcomes maps a git subcommand to a return code."""
-    calls = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, outcomes.get(cmd[3], 0), stdout="", stderr="no such ref")
-
-    monkeypatch.setattr(docker_mod.subprocess, "run", fake_run)
-    return calls
+def _run_git(repo: Path, *args: str) -> str:
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
+                          env=env).stdout.strip()
 
 
-def test_cached_clone_is_reused_offline_when_the_ref_is_already_there(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (tmp_path / "colliderml-production" / ".git").mkdir(parents=True)
-    calls = _fake_git(monkeypatch, {"fetch": 1, "checkout": 0})
-    clone = clone_colliderml_production(cache_root=tmp_path, ref="pipeline-v9")
-    assert clone == tmp_path / "colliderml-production"
-    assert [c[3] for c in calls] == ["fetch", "checkout"]
-    assert calls[1][-1] == "pipeline-v9"
+def _origin(tmp_path: Path) -> Path:
+    """A local repository with tags v1 and v2 and a branch main, as the production repo."""
+    repo = tmp_path / "origin"
+    repo.mkdir()
+    _run_git(repo, "init", "-q", "-b", "main")
+    for tag in ("v1", "v2"):
+        (repo / "version.txt").write_text(tag)
+        _run_git(repo, "add", "version.txt")
+        _run_git(repo, "commit", "-q", "-m", tag)
+        _run_git(repo, "tag", tag)
+    return repo
 
 
-def test_cached_clone_that_cannot_reach_the_ref_is_an_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (tmp_path / "colliderml-production" / ".git").mkdir(parents=True)
-    _fake_git(monkeypatch, {"fetch": 1, "checkout": 1})
-    with pytest.raises(ContainerRuntimeError, match="Could not check out 'pipeline-v9'"):
-        clone_colliderml_production(cache_root=tmp_path, ref="pipeline-v9")
+@pytest.fixture
+def origin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    repo = _origin(tmp_path)
+    monkeypatch.setattr(docker_mod, "COLLIDERML_PRODUCTION_REPO", str(repo))
+    return repo
 
 
-def test_fresh_clone_of_an_unknown_ref_is_an_error_and_leaves_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def fake_run(cmd, **kwargs):
-        if cmd[1] == "clone":
-            Path(cmd[-1]).mkdir(parents=True, exist_ok=True)
-            return subprocess.CompletedProcess(cmd, 1 if "--branch" in cmd else 0, stdout="", stderr="")
-        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="pathspec did not match")
+def test_each_ref_has_its_own_checkout(tmp_path: Path, origin: Path) -> None:
+    cache = tmp_path / "cache"
+    v1 = clone_colliderml_production(cache_root=cache, ref="v1")
+    v2 = clone_colliderml_production(cache_root=cache, ref="v2")
+    assert v1 == cache.resolve() / "production" / "v1" and v2.name == "v2"
+    assert (v1 / "version.txt").read_text() == "v1" and (v2 / "version.txt").read_text() == "v2"
+    # the same ref again: same directory, nothing moved
+    assert clone_colliderml_production(cache_root=cache, ref="v1") == v1
+    assert (v1 / "version.txt").read_text() == "v1"
+    assert sorted(p.name for p in (cache / "production").iterdir()) == ["v1", "v2"]
 
-    monkeypatch.setattr(docker_mod.subprocess, "run", fake_run)
+
+def test_a_branch_checkout_follows_the_branch(tmp_path: Path, origin: Path) -> None:
+    cache = tmp_path / "cache"
+    main = clone_colliderml_production(cache_root=cache, ref="main")
+    assert (main / "version.txt").read_text() == "v2"
+    (origin / "version.txt").write_text("v3")
+    _run_git(origin, "commit", "-q", "-am", "v3")
+    assert clone_colliderml_production(cache_root=cache, ref="main") == main
+    assert (main / "version.txt").read_text() == "v3"
+
+
+def test_a_commit_ref_and_a_ref_with_a_slash(tmp_path: Path, origin: Path) -> None:
+    cache = tmp_path / "cache"
+    sha = _run_git(origin, "rev-parse", "v1")
+    assert (clone_colliderml_production(cache_root=cache, ref=sha) / "version.txt").read_text() == "v1"
+    _run_git(origin, "branch", "feature/x", "v1")
+    checkout = clone_colliderml_production(cache_root=cache, ref="feature/x")
+    assert checkout.parent == cache.resolve() / "production" and "/" not in checkout.name
+    assert checkout.name.startswith("feature_x-") and (checkout / "version.txt").read_text() == "v1"
+
+
+def test_an_existing_checkout_works_offline(tmp_path: Path, origin: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = tmp_path / "cache"
+    v1 = clone_colliderml_production(cache_root=cache, ref="v1")
+    subprocess.run(["git", "-C", str(v1), "remote", "set-url", "origin", str(tmp_path / "gone")], check=True)
+    assert clone_colliderml_production(cache_root=cache, ref="v1") == v1
+
+
+def test_an_unknown_ref_is_an_error_and_leaves_nothing(tmp_path: Path, origin: Path) -> None:
+    cache = tmp_path / "cache"
     with pytest.raises(ContainerRuntimeError, match="has no ref 'nope'"):
-        clone_colliderml_production(cache_root=tmp_path, ref="nope")
-    assert not (tmp_path / "colliderml-production").exists()
+        clone_colliderml_production(cache_root=cache, ref="nope")
+    assert list((cache / "production").iterdir()) == []
+
+
+def test_a_clone_that_loses_the_race_uses_the_other_checkout(
+    tmp_path: Path, origin: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    real_rename = os.rename
+
+    def other_run_first(src, dst):
+        shutil.copytree(src, dst)  # another run's clone lands first
+        (Path(dst) / "marker").write_text("other run")
+        raise OSError(39, "Directory not empty")
+
+    monkeypatch.setattr(docker_mod.os, "rename", other_run_first)
+    checkout = clone_colliderml_production(cache_root=cache, ref="v1")
+    monkeypatch.setattr(docker_mod.os, "rename", real_rename)
+    assert (checkout / "marker").read_text() == "other run"
+    assert [p.name for p in (cache / "production").iterdir()] == ["v1"]
 
 
 def test_existing_directory_without_git_is_left_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    keep = tmp_path / "colliderml-production" / "notes.txt"
-    keep.parent.mkdir()
+    keep = docker_mod.production_checkout_dir("pipeline-v9", tmp_path) / "notes.txt"
+    keep.parent.mkdir(parents=True)
     keep.write_text("mine")
     monkeypatch.setattr(docker_mod.subprocess, "run", lambda *a, **k: pytest.fail("git was called"))
     with pytest.raises(ContainerRuntimeError, match="is not a git checkout"):

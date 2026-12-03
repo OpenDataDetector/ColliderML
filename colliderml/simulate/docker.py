@@ -18,11 +18,14 @@ The pinned ref and the image names come from
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
@@ -472,122 +475,124 @@ def _resolve_production_ref() -> str:
     return os.environ.get(COLLIDERML_PRODUCTION_REF_ENV) or COLLIDERML_PRODUCTION_REF
 
 
+def production_checkout_dir(ref: str, cache_root: Optional[Path] = None) -> Path:
+    """Cache directory of the pipeline checkout at ``ref``: ``<cache_root>/production/<ref>``.
+
+    Each ref has its own checkout, so runs at different refs never change
+    each other's pipeline code. Characters other than letters, digits, ``.``,
+    ``_`` and ``-`` become ``_``, with a short hash of the ref appended.
+    """
+    root = (cache_root or default_cache_root()).expanduser().resolve()
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", ref)
+    if name != ref or name.startswith("."):
+        name = f"{name.lstrip('.') or 'ref'}-{hashlib.sha256(ref.encode()).hexdigest()[:8]}"
+    return root / "production" / name
+
+
+def _git(*args: str, timeout: int = 60) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], capture_output=True, text=True, timeout=timeout)
+
+
+def _commit(clone_dir: Path, rev: str) -> Optional[str]:
+    out = _git("-C", str(clone_dir), "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
+    return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
+
+
 def clone_colliderml_production(
     cache_root: Optional[Path] = None,
     *,
     ref: Optional[str] = None,
     force_refresh: bool = False,
 ) -> Path:
-    """Clone or refresh the :mod:`colliderml-production` repository into the cache.
+    """Clone or refresh the :mod:`colliderml-production` repository at ``ref`` into the cache.
 
     This is the mechanism that makes the public library a thin orchestrator:
     all pipeline scripts, stage YAML templates, and the container bootstrap
     script live in the production repo, and we fetch them on demand.
 
-    The repo is cloned into ``<cache_root>/colliderml-production/``. If the
-    clone already exists we fetch and fast-forward to the requested ref
-    (so bumping :data:`COLLIDERML_PRODUCTION_REF` picks up automatically).
+    Each ref has its own checkout (:func:`production_checkout_dir`), so
+    concurrent runs at different refs (for example with
+    ``COLLIDERML_PRODUCTION_REF``) do not switch each other's code. An
+    existing checkout is fetched and moved to the ref's current commit only
+    if it is not already there; without network, a ref already in the
+    checkout still works. A new checkout is cloned into a temporary
+    directory and renamed into place, so two runs starting together do not
+    clone into the same directory.
 
     Args:
         cache_root: Cache directory (default: :func:`default_cache_root`).
         ref: Git ref to check out. Defaults to
             :data:`COLLIDERML_PRODUCTION_REF` (or the
             ``COLLIDERML_PRODUCTION_REF`` env var override).
-        force_refresh: If ``True``, delete any existing clone and re-clone
-            from scratch. Use when the cache is suspected to be corrupt.
+        force_refresh: If ``True``, delete the checkout of this ref and
+            clone it again. Use when the cache is suspected to be corrupt.
 
     Returns:
-        Path to the cloned production repo, ready to mount as ``/workspace``.
+        Path to the checkout, ready to mount as ``/workspace``.
     """
     if shutil.which("git") is None:
         raise ContainerRuntimeError("git is not installed; it is needed to fetch the pipeline code.")
-    root = (cache_root or default_cache_root()).expanduser().resolve()
-    clone_dir = root / "colliderml-production"
     target_ref = ref or _resolve_production_ref()
+    clone_dir = production_checkout_dir(target_ref, cache_root)
 
     if force_refresh and clone_dir.exists():
         shutil.rmtree(clone_dir)
 
-    if clone_dir.exists() and (clone_dir / ".git").exists():
-        # Fetch the ref and check it out. Without network the fetch fails; a ref
-        # that is already in the clone (a tag from an earlier run) still works.
-        fetched = subprocess.run(
-            ["git", "-C", str(clone_dir), "fetch", "--quiet", "origin", target_ref],
-            capture_output=True,
-            timeout=300,
-        )
-        for candidate in (["FETCH_HEAD"] if fetched.returncode == 0 else []) + [target_ref]:
-            checkout = subprocess.run(
-                ["git", "-C", str(clone_dir), "checkout", "--quiet", "--detach", candidate],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            if checkout.returncode == 0:
-                return clone_dir
-        raise ContainerRuntimeError(
-            f"Could not check out '{target_ref}' in {clone_dir}: {checkout.stderr.strip()}\n"
-            "Check the network connection, or delete that directory to clone it again."
-        )
-
-    if clone_dir.exists():
+    if clone_dir.exists() and not (clone_dir / ".git").exists():
         # Not a git checkout: leave it alone rather than clone into it or delete it.
         raise ContainerRuntimeError(
             f"{clone_dir} exists but is not a git checkout. Move or delete it, "
             "and the next run clones the pipeline code there."
         )
 
-    # Fresh clone.
-    root.mkdir(parents=True, exist_ok=True)
-    print(f"Cloning {COLLIDERML_PRODUCTION_REPO} @ {target_ref} into {clone_dir} ...")
-    result = subprocess.run(
-        [
-            "git",
-            "clone",
-            "--quiet",
-            "--depth",
-            "1",
-            "--branch",
-            target_ref,
-            COLLIDERML_PRODUCTION_REPO,
-            str(clone_dir),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=600,
+    if not clone_dir.exists():
+        clone_dir.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(dir=clone_dir.parent, prefix=f".{clone_dir.name}."))
+        try:
+            print(f"Cloning {COLLIDERML_PRODUCTION_REPO} @ {target_ref} into {clone_dir} ...")
+            cloned = _git("clone", "--quiet", "--depth", "1", "--branch", target_ref,
+                          COLLIDERML_PRODUCTION_REPO, str(tmp), timeout=600)
+            if cloned.returncode != 0:
+                # --branch takes tags and branches; a commit needs the full history.
+                shutil.rmtree(tmp)
+                tmp.mkdir()
+                cloned = _git("clone", "--quiet", COLLIDERML_PRODUCTION_REPO, str(tmp), timeout=600)
+                if cloned.returncode != 0:
+                    raise ContainerRuntimeError(
+                        f"Failed to clone {COLLIDERML_PRODUCTION_REPO}: {cloned.stderr.strip()}"
+                    )
+                checkout = _git("-C", str(tmp), "checkout", "--quiet", "--detach", target_ref)
+                if checkout.returncode != 0:
+                    raise ContainerRuntimeError(
+                        f"{COLLIDERML_PRODUCTION_REPO} has no ref '{target_ref}': {checkout.stderr.strip()}"
+                    )
+            try:
+                os.rename(tmp, clone_dir)
+            except OSError:
+                if not (clone_dir / ".git").exists():
+                    raise
+                # another run cloned the same ref first: use that checkout
+        finally:
+            if tmp.exists():
+                shutil.rmtree(tmp, ignore_errors=True)
+        return clone_dir
+
+    # Existing checkout of this ref: move it only if the ref now points elsewhere.
+    fetched = _git("-C", str(clone_dir), "fetch", "--quiet", "origin", target_ref, timeout=300)
+    head = _commit(clone_dir, "HEAD")
+    for candidate in (["FETCH_HEAD"] if fetched.returncode == 0 else []) + [target_ref]:
+        want = _commit(clone_dir, candidate)
+        if want is None:
+            continue
+        if want == head:
+            return clone_dir
+        checkout = _git("-C", str(clone_dir), "checkout", "--quiet", "--detach", want)
+        if checkout.returncode == 0:
+            return clone_dir
+    raise ContainerRuntimeError(
+        f"Could not check out '{target_ref}' in {clone_dir}.\n"
+        "Check the network connection, or delete that directory to clone it again."
     )
-    if result.returncode != 0:
-        # Retry without --branch (works for commit SHAs that --branch rejects).
-        if clone_dir.exists():
-            shutil.rmtree(clone_dir)
-        result = subprocess.run(
-            [
-                "git",
-                "clone",
-                "--quiet",
-                COLLIDERML_PRODUCTION_REPO,
-                str(clone_dir),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=600,
-        )
-        if result.returncode != 0:
-            raise ContainerRuntimeError(
-                f"Failed to clone {COLLIDERML_PRODUCTION_REPO}: {result.stderr.strip()}"
-            )
-        checkout = subprocess.run(
-            ["git", "-C", str(clone_dir), "checkout", "--quiet", target_ref],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        if checkout.returncode != 0:
-            shutil.rmtree(clone_dir)  # created by this call; not usable at another ref
-            raise ContainerRuntimeError(
-                f"{COLLIDERML_PRODUCTION_REPO} has no ref '{target_ref}': {checkout.stderr.strip()}"
-            )
-    return clone_dir
 
 
 def container_cache_dir() -> Path:

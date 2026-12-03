@@ -237,8 +237,10 @@ lists the sha256 of the init and generation configs of the `fxfx` and
 
 The pipeline scripts, YAML stage configs, and container bootstrap script
 live in [`OpenDataDetector/colliderml-production`](https://github.com/OpenDataDetector/colliderml-production).
-The public library clones that repository on first use into a cache
-directory and mounts it inside the container as `/workspace`.
+The public library clones that repository on first use into
+`<cache>/production/<ref>/`, one checkout per ref, and mounts it inside the
+container as `/workspace`. Runs at different refs at the same time each use
+their own checkout.
 
 ```python
 from colliderml.simulate.docker import (
@@ -250,7 +252,7 @@ from colliderml.simulate.docker import (
 print("cache root:", default_cache_root())
 print("pinned ref:", COLLIDERML_PRODUCTION_REF)
 
-# Idempotent; just fetches if the clone already exists.
+# Idempotent; fetches if the checkout of this ref already exists.
 prod = clone_colliderml_production()
 print("cloned to:", prod)
 ```
@@ -259,8 +261,9 @@ To test another branch without editing the library, set
 `COLLIDERML_PRODUCTION_REF` before calling `simulate()`.
 
 To force a re-clone, pass `force_refresh=True` to
-`clone_colliderml_production`, or delete the cache directory so
-`simulate()` clones it again.
+`clone_colliderml_production`, or delete the checkout so `simulate()`
+clones it again. The single checkout of 0.5.1 and older,
+`<cache>/colliderml-production/`, is no longer used and can be deleted.
 
 ## Container runtime helpers
 
@@ -274,7 +277,7 @@ Exported from `colliderml.simulate.docker`:
 | `check_image_available(image, *, runtime=None)` | Return `True` iff the image is already pulled locally. |
 | `pull_image(image=None, *, interactive=True, runtime=None)` | Pull the image (default: the pinned sim image), prompting before the download when running on a tty. Unpacked, the sim image is 6 GB and the reco image 27 GB. |
 | `default_cache_root()` | `$COLLIDERML_CACHE`/`simulate` or `~/.cache/colliderml/simulate` if unset. |
-| `clone_colliderml_production(cache_root=None, *, ref=None, force_refresh=False)` | Clone or refresh the production repo at the pinned ref. |
+| `clone_colliderml_production(cache_root=None, *, ref=None, force_refresh=False)` | Clone or refresh the production repo at `ref` (default: the pinned ref) into its own checkout. |
 | `run_pipeline(...)` | Low-level multi-stage runner used by `simulate()`. |
 
 These primitives are primarily for debugging CI failures or writing custom
