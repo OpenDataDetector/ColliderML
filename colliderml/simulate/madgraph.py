@@ -195,6 +195,35 @@ class UnsafeOutputError(RuntimeError):
     """The output directory cannot take the compiled process safely."""
 
 
+#: Whether this platform opens, creates, links and renames relative to a directory descriptor.
+_HAS_DIR_FD = all(f in os.supports_dir_fd for f in (os.open, os.mkdir, os.stat, os.link, os.rename, os.unlink))
+
+
+def _place_by_path(cached: Path, destination: Path, output_dir: Path, sha256: str) -> None:
+    """:func:`_place` with plain paths, for platforms without directory descriptors."""
+    current = output_dir
+    current.mkdir(parents=True, exist_ok=True)
+    for part in destination.relative_to(output_dir).parts[:-1]:
+        current = current / part
+        if current.is_symlink() or (current.exists() and not current.is_dir()):
+            raise UnsafeOutputError(f"{output_dir}: {part} is not a plain directory; choose another output directory")
+        current.mkdir(exist_ok=True)
+    if destination.exists() and not destination.is_symlink():
+        if destination.stat().st_size == cached.stat().st_size and file_sha256(destination) == sha256:
+            return
+        raise UnsafeOutputError(
+            f"{destination} holds another MadGraph process (from another run in this "
+            "output directory); choose a new output directory"
+        )
+    tmp = destination.with_name(f".madgraph_process.{os.getpid()}.{os.urandom(4).hex()}.tgz")
+    try:
+        shutil.copyfile(cached, tmp)
+        os.replace(tmp, destination)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
 def _place(cached: Path, destination: Path, output_dir: Path, sha256: str) -> None:
     """Put ``cached`` at ``destination`` without following links under ``output_dir``.
 
@@ -206,9 +235,15 @@ def _place(cached: Path, destination: Path, output_dir: Path, sha256: str) -> No
     process already at ``destination`` (from another run in the same output
     directory) is left alone and is an error.
 
+    Where the platform has no directory-relative file operations (native
+    Windows), :func:`_place_by_path` does the same with plain paths.
+
     Raises:
         UnsafeOutputError: For a linked directory or another process in place.
     """
+    if not _HAS_DIR_FD:
+        _place_by_path(cached, destination, output_dir, sha256)
+        return
     output_dir.mkdir(parents=True, exist_ok=True)
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     fds = [os.open(output_dir, flags)]

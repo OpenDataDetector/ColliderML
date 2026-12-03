@@ -322,6 +322,26 @@ def test_another_process_in_the_output_directory_is_left_alone(tmp_path: Path) -
     assert placed.read_bytes() == b"a process built elsewhere"
 
 
+def test_placement_without_directory_descriptors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Native Windows has no dir_fd operations: the process is still placed, links still refused."""
+    monkeypatch.setattr(mg_mod, "_HAS_DIR_FD", False)
+    setup = _setup(tmp_path)
+    new, choice = _use(tmp_path, setup)
+    placed = tmp_path / "out" / "docker_test" / "ttbar" / "v1" / "madgraph_process.tgz"
+    assert choice.prebuilt and placed.read_bytes() == b"compiled process"
+    assert _use(tmp_path, setup)[1].prebuilt  # the same process again
+    placed.write_bytes(b"a process built elsewhere")
+    with pytest.raises(mg_mod.UnsafeOutputError, match="another MadGraph process"):
+        _use(tmp_path, setup)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "out3").mkdir()
+    (tmp_path / "out3" / "docker_test").symlink_to(elsewhere)
+    with pytest.raises(mg_mod.UnsafeOutputError, match="not a plain directory"):
+        _use(tmp_path, setup, output_dir=tmp_path / "out3")
+    assert list(elsewhere.iterdir()) == []
+
+
 def test_count_hepmc_events(tmp_path: Path) -> None:
     import gzip
 
