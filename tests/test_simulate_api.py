@@ -184,7 +184,15 @@ def _install_simulate_stubs(
     monkeypatch.setattr(api_mod, "generate_stage_manifest", fake_generate_stage_manifest)
     def fake_choose_process(manifest: List[Dict[str, str]], **kwargs: Any):
         captured["prebuilt"] = kwargs
-        return captured.get("choice")
+        choice = captured.get("choice")
+        if choice is None or choice.manifest:
+            return choice
+        from dataclasses import replace
+
+        from colliderml.simulate.madgraph import simple_manifest
+
+        run = simple_manifest(manifest, kwargs["prod_root"]) if choice.process == "simple" else manifest
+        return replace(choice, manifest=run)
 
     monkeypatch.setattr(api_mod, "run_pipeline", fake_run_pipeline)
     monkeypatch.setattr(api_mod, "choose_process", fake_choose_process)
@@ -264,11 +272,11 @@ def test_fallback_to_the_simple_process_warns_and_is_recorded(
     from colliderml.simulate.madgraph import MadGraphChoice
 
     captured = _install_simulate_stubs(monkeypatch, tmp_path)
-    captured["choice"] = MadGraphChoice("simple", False, "the download from http://x failed (refused)")
+    captured["choice"] = MadGraphChoice("simple", False, "the download failed (Connection refused)")
     result = simulate(preset="ttbar-pflow-quick", output_dir=tmp_path / "out", quiet=True)
     err = capsys.readouterr().err
     assert err.count("warning: the compiled FxFx ttbar MadGraph process cannot be used") == 1
-    assert "http://x failed" in err and "--madgraph-process compile" in err
+    assert "download failed (Connection refused)" in err and "--madgraph-process compile" in err
     stages = {m["stage"]: m for m in captured["run_pipeline"][0]["stage_manifest"]}
     assert "madgraph_init" in stages  # the simple process is compiled in the run
     for stage in ("madgraph_init", "madgraph_generation"):
@@ -276,9 +284,8 @@ def test_fallback_to_the_simple_process_warns_and_is_recorded(
         assert path.name.endswith("_simple.yaml")
         assert yaml.safe_load(path.read_text())["version"] == "v1_simple"
     assert (result.madgraph_process, result.madgraph_prebuilt) == ("simple", False)
-    assert "http://x" in result.madgraph_reason
     meta = _metadata(result)
-    assert meta["madgraph"] == {"process": "simple", "prebuilt": False, "reason": result.madgraph_reason}
+    assert meta["madgraph"]["process"] == "simple" and meta["madgraph"]["reason"] == result.madgraph_reason
     assert meta["channel"] == "ttbar" and meta["events"] == 10 and meta["sim_image"]
 
 
@@ -307,13 +314,14 @@ def test_prebuilt_process_is_placed_and_recorded(tmp_path: Path, monkeypatch: py
     cached = tmp_path / ("a" * 64 + ".tgz")
     cached.write_bytes(b"process")
     dest = (tmp_path / "out").resolve() / "docker_test/ttbar/v1/madgraph_process.tgz"
-    captured["choice"] = MadGraphChoice("fxfx", True, None, cached, dest)
+    captured["choice"] = MadGraphChoice("fxfx", True, cached=cached, destination=dest)
     result = simulate(preset="ttbar-pflow-quick", output_dir=tmp_path / "out", quiet=True)
     assert "warning" not in capsys.readouterr().err
     assert dest.read_bytes() == b"process"
     assert "madgraph_init" not in [m["stage"] for m in captured["run_pipeline"][0]["stage_manifest"]]
     assert (result.madgraph_process, result.madgraph_prebuilt, result.madgraph_reason) == ("fxfx", True, None)
-    assert _metadata(result)["madgraph"] == {"process": "fxfx", "prebuilt": True, "reason": None}
+    meta = _metadata(result)["madgraph"]
+    assert (meta["process"], meta["prebuilt"], meta["reason"]) == ("fxfx", True, None)
 
 
 def test_a_channel_without_madgraph_records_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -331,10 +339,12 @@ def test_real_choice_falls_back_when_the_checkout_differs(
     monkeypatch.setattr(api_mod, "choose_process", mg_mod.choose_process)
     monkeypatch.setattr(api_mod, "default_cache_root", lambda: tmp_path / "cache")
     result = simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
-    # the stub checkout is not the one the process was built from: nothing downloaded
-    assert result.madgraph_process == "simple" and "differs" in result.madgraph_reason
+    # the stub configs are not the pinned ones: nothing downloaded, and the simple
+    # configs run, recorded as custom since they are not the pinned simple ones either
+    assert result.madgraph_process == "custom" and "not the pinned FxFx" in result.madgraph_reason
     assert not (tmp_path / "cache").exists()
-    assert "cannot be used" in capsys.readouterr().err
+    assert "madgraph_process='custom'" in capsys.readouterr().err
+    assert len(_metadata(result)["madgraph"]["config_sha256"]) == 2
     assert captured["run_pipeline"][0]["stage_manifest"][0]["config_path"].endswith("_simple.yaml")
 
 
@@ -845,7 +855,7 @@ def test_a_placement_error_stops_with_a_clear_message(tmp_path: Path, monkeypatc
     from colliderml.simulate.madgraph import MadGraphChoice
 
     captured = _install_simulate_stubs(monkeypatch, tmp_path)
-    captured["choice"] = MadGraphChoice("fxfx", True, None, tmp_path / ("a" * 64 + ".tgz"), tmp_path / "x.tgz")
+    captured["choice"] = MadGraphChoice("fxfx", True, cached=tmp_path / ("a" * 64 + ".tgz"), destination=tmp_path / "x.tgz")
 
     def failing_place(manifest: Any, choice: Any, out: Any) -> Any:
         raise PermissionError("read-only")
@@ -859,63 +869,22 @@ def test_a_placement_error_stops_with_a_clear_message(tmp_path: Path, monkeypatc
 def test_no_warning_before_a_missing_simple_config_stops_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    from colliderml.simulate.madgraph import MadGraphChoice
-
-    captured = _install_simulate_stubs(monkeypatch, tmp_path)
-    captured["choice"] = MadGraphChoice("simple", False, "the download failed")
-
-    def missing(manifest: Any, prod: Any) -> Any:
-        raise FileNotFoundError("no simple config")
-
-    monkeypatch.setattr(api_mod, "simple_manifest", missing)
-    with pytest.raises(FileNotFoundError):
-        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
-    assert "warning" not in capsys.readouterr().err
-
-
-def test_init_and_generation_reading_different_directories_stop_the_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import yaml
-
-    from colliderml.simulate.madgraph import MadGraphChoice
-
-    captured = _install_simulate_stubs(monkeypatch, tmp_path)
-    captured["choice"] = MadGraphChoice("fxfx", False, "another sim image")
-    real = api_mod.generate_stage_manifest
-
-    def skewed(channel: str, **kw: Any) -> Any:
-        manifest = real(channel, **kw)
-        gen = tmp_path / "prod/configs_development/docker_test/ttbar/madgraph_generation_config.yaml"
-        gen.write_text(yaml.safe_dump(dict(yaml.safe_load(gen.read_text()), version="v1_simple")))
-        return manifest
-
-    monkeypatch.setattr(api_mod, "generate_stage_manifest", skewed)
-    with pytest.raises(ValueError, match="do not match"):
-        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
-    assert not captured["run_pipeline"]
-    assert not (tmp_path / "out" / "configs").exists()
-
-
-def test_a_simple_config_with_another_process_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import yaml
-
     from colliderml.simulate import madgraph as mg_mod
 
-    _install_simulate_stubs(monkeypatch, tmp_path)
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
     monkeypatch.setattr(api_mod, "choose_process", mg_mod.choose_process)
     real = api_mod.generate_stage_manifest
 
-    def changed(channel: str, **kw: Any) -> Any:
+    def older(channel: str, **kw: Any) -> Any:
         manifest = real(channel, **kw)
-        init = tmp_path / "prod/configs_development/docker_test/ttbar/madgraph_init_config_simple.yaml"
-        cfg = yaml.safe_load(init.read_text())
-        init.write_text(yaml.safe_dump(dict(cfg, mg_generate_command="generate p p > t t~ [QCD]\nadd process p p > t t~ j [QCD]\n")))
+        (tmp_path / "prod/configs_development/docker_test/ttbar/madgraph_init_config_simple.yaml").unlink()
         return manifest
 
-    monkeypatch.setattr(api_mod, "generate_stage_manifest", changed)
-    with pytest.raises(ValueError, match="not the simple process"):
-        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True, madgraph_process="simple")
+    monkeypatch.setattr(api_mod, "generate_stage_manifest", older)
+    with pytest.raises(FileNotFoundError, match="no simple MadGraph process"):
+        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
+    assert "warning" not in capsys.readouterr().err
+    assert not captured["run_pipeline"]
 
 
 def test_an_invalid_environment_mode_does_not_block_remote_runs(monkeypatch: pytest.MonkeyPatch) -> None:

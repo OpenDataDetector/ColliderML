@@ -37,15 +37,12 @@ from colliderml.simulate.docker import (
 )
 from colliderml.simulate.madgraph import (
     ENV_MADGRAPH_URL,
-    SIMPLE,
-    check_process_paths,
+    UnsafeOutputError,
     choice_message,
     choose_process,
     count_hepmc_events,
-    UnsafeOutputError,
     place_prebuilt,
     resolve_mode,
-    simple_manifest,
 )
 from colliderml.simulate.pipeline import generate_stage_manifest, get_channel_stages
 from colliderml.simulate.presets import Preset, resolve_preset
@@ -73,9 +70,8 @@ class SimulationResult:
         madgraph_process: MadGraph process of the run: ``"fxfx"`` (NLO ttbar
             with up to two extra jets, FxFx merged, as in the released
             samples), ``"simple"`` (NLO ttbar without extra jets),
-            ``"custom"`` (the init config of a pipeline checkout that is not
-            the pinned FxFx one, compiled in the run), or ``None`` for a
-            channel without MadGraph.
+            ``"custom"`` (MadGraph configs that are neither of these pinned
+            ones), or ``None`` for a channel without MadGraph.
         madgraph_prebuilt: ``True`` when the compiled FxFx process was
             downloaded instead of compiled in the run.
         madgraph_reason: Why the compiled FxFx process was not used.
@@ -292,7 +288,7 @@ def _git_commit(checkout: Path) -> Optional[str]:
     commit = git("rev-parse", "HEAD")
     if not commit:
         return None
-    status = git("status", "--porcelain")
+    status = git("status", "--porcelain", "--untracked-files=normal")
     if status is None:
         return f"{commit} (status unknown)"
     return f"{commit}-dirty" if status else commit
@@ -573,6 +569,7 @@ def simulate(
         try_prebuilt=prebuilt_madgraph,
         channel=resolved_channel,
         processes=pinned.madgraph_processes,
+        known_configs=pinned.madgraph_configs,
         prod_root=prod,
         output_dir=out_dir,
         cache_dir=default_cache_root() / "madgraph",
@@ -582,9 +579,7 @@ def simulate(
         quiet=quiet,
     )
     if choice is not None:
-        if choice.process == SIMPLE:
-            manifest = simple_manifest(manifest, prod)
-        check_process_paths(manifest, prod, out_dir)
+        manifest = choice.manifest
         message = choice_message(choice)
         if message:
             print(message, file=sys.stderr, flush=True)

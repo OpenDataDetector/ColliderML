@@ -23,13 +23,25 @@ sim_image: "ghcr.io/opendatadetector/sw@sha256:31dc28312308e87d7406c1b494b1eed46
 # (recipe: image/colliderml-reco/ in the production repository).
 reco_image: "ghcr.io/opendatadetector/colliderml-reco@sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9"
 
+# sha256 of the MadGraph init and generation configs of each known process, in
+# production_ref above. A run records the name whose configs it runs, or
+# "custom" when they match none.
+madgraph_configs:
+  ttbar:
+    fxfx:
+      madgraph_init: "e6b80c8e6284da59beb6b7a397c67c4c706fc9da5eb37e9ddac98265942186a1"
+      madgraph_generation: "0fbd77d12d82974ae95d42ccd13c1357db2e279adb506b4b190b20a35aa8f8d8"
+    simple:
+      madgraph_init: "bfafa4dd17b9165387a9074874541c939ee35153f15a2bf0bad87917c3f8d114"
+      madgraph_generation: "4e803f6aa1822db4ab22c4180e4cc75d72aca6e8a43a1324b9e6f6aabe39c7e4"
+
 # MadGraph processes compiled in sim_image, downloaded instead of running the
 # MadGraph Init stage (hours for the merged ttbar process). Used only with the
-# sim_image above and a production checkout whose init config and build scripts
-# have the checksums below. Otherwise, or if the download fails, the run uses the
-# simple process (NLO ttbar without extra jets, compiled in the run), or with
-# madgraph_process="compile" compiles this one. The file is checked against size
-# and sha256 and kept in the cache directory.
+# sim_image above, the fxfx configs above and build scripts with the checksums
+# below. Otherwise, or if the download fails, the run uses the simple process
+# (NLO ttbar without extra jets, compiled in the run), or with
+# madgraph_process="compile" compiles the checkout's configs. The file is
+# checked against size and sha256 and kept in the cache directory.
 madgraph_processes:
   ttbar:
     # p p > t t~ + 0, 1, 2 jets at NLO, FxFx merged (the released samples' settings),

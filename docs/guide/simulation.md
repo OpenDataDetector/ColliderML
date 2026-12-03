@@ -141,7 +141,7 @@ The ttbar events come from one of two MadGraph processes:
 
 The compiled `fxfx` process cannot be used when the download fails, when the
 file has another size or sha256 than the pinned one, with another sim image
-(`--image`), or with pipeline code whose MadGraph init config or build
+(`--image`), or with pipeline code whose MadGraph configs or build
 scripts differ from the ones it was built with. What happens then depends on
 `madgraph_process=` in Python, `--madgraph-process` on the command line, or
 the environment variable `COLLIDERML_MADGRAPH_PROCESS`:
@@ -155,7 +155,7 @@ the environment variable `COLLIDERML_MADGRAPH_PROCESS`:
 With `auto`, the run prints the warning once, before the first stage:
 
 ```
-warning: the compiled FxFx ttbar MadGraph process cannot be used: the download from https://github.com/... failed (ConnectionRefusedError: Connection refused).
+warning: the compiled FxFx ttbar MadGraph process cannot be used: the download failed (Connection refused).
   This run uses the simple process instead: p p > t t~ at NLO without extra jets,
   compiled in the run (about 5 minutes). Its events have fewer tracks: about 46 per
   event against 53 with the FxFx process in our tests, and 62 in the released samples.
@@ -169,8 +169,10 @@ compiles the `fxfx` process; with `--madgraph-process simple` the simple
 process runs instead. The choice applies to local runs only.
 
 The process a run used is in `result.madgraph_process`, `"fxfx"` or
-`"simple"`. A run that compiles an init config other than the pinned FxFx
-one, from your own pipeline checkout, is recorded as `"custom"`. `result.madgraph_prebuilt` says whether it was downloaded, and
+`"simple"`, named by the sha256 of its MadGraph init and generation configs.
+A run whose configs are neither of the pinned ones, from your own pipeline
+checkout, is recorded as `"custom"`. `result.madgraph_prebuilt` says whether
+it was downloaded, and
 `result.madgraph_reason` why the download was not used. The same fields are
 under `madgraph` in `run_metadata.json`, next to the stage configs in
 `configs/0/` and, for a particle-flow run, next to the tables in `parquet/`.

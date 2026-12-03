@@ -64,16 +64,17 @@ Runs the full pipeline for one (channel, events, pileup) configuration.
   without pile-up and about 6 GB at pile-up 200.
 - `prebuilt_madgraph`: when `True` (the default), downloads the FxFx ttbar
   MadGraph process compiled in the pinned sim image and skips the MadGraph
-  Init stage. It applies only with the pinned sim image and the init config
-  and build scripts the process was built from. `False` skips the download
-  and compiles the FxFx process in the run, which takes hours (unless
+  Init stage. It applies only with the pinned sim image, the pinned FxFx
+  init and generation configs, and the build scripts the process was built
+  from. `False` skips the download and compiles the checkout's MadGraph
+  configs in the run, which takes hours for FxFx (unless
   `madgraph_process="simple"`).
 - `madgraph_process`: what runs when the compiled FxFx process cannot be
   used (failed download, size or sha256 mismatch, another sim image, changed
-  init config or build scripts). `"auto"`: the simple process, `p p > t t~`
+  MadGraph configs or build scripts). `"auto"`: the simple process, `p p > t t~`
   at NLO without extra jets, compiled in the run in about 5 minutes, with a
-  warning at the start of the run. `"compile"`: the FxFx process, compiled
-  in the run (hours). `"simple"`: always the simple process, without the
+  warning at the start of the run. `"compile"`: the checkout's MadGraph
+  configs, compiled in the run (hours for FxFx). `"simple"`: always the simple process, without the
   download. `None` (the default) reads `COLLIDERML_MADGRAPH_PROCESS`, else
   `"auto"`. The simple process gives fewer tracks per event: about 46 in our
   tests, 53 with the FxFx process. Local runs only: with `remote=True` an
@@ -98,9 +99,7 @@ Runs the full pipeline for one (channel, events, pileup) configuration.
 
 - `ValueError`: neither preset nor channel supplied, unknown channel,
   unknown `madgraph_process` (it takes `"auto"`, `"compile"` or `"simple"`),
-  `remote=True` combined with particle flow, a pipeline checkout whose
-  MadGraph init and generation configs name different process directories,
-  or a simple init config that defines another process.
+  or `remote=True` combined with particle flow.
 - `ContainerRuntimeError`: no container runtime available and
   `remote=False`.
 - `RuntimeError`: a pipeline stage exited non-zero.
@@ -151,7 +150,7 @@ class SimulationResult:
 | `stages` | One `StageRun(name, stage, returncode)` per executed stage. |
 | `remote_request_id` | Backend request ID (set only when `remote=True`). |
 | `particle_flow` | Whether particle flow and final tables were produced. |
-| `madgraph_process` | `"fxfx"` (NLO ttbar with up to two extra jets, FxFx merged, as in the released samples), `"simple"` (NLO ttbar without extra jets), `"custom"` (an init config of your own pipeline checkout that is not the pinned FxFx one, compiled in the run), or `None` for a channel without MadGraph. |
+| `madgraph_process` | `"fxfx"` (NLO ttbar with up to two extra jets, FxFx merged, as in the released samples), `"simple"` (NLO ttbar without extra jets), `"custom"` (MadGraph init and generation configs that are neither of these pinned ones, from your own pipeline checkout), or `None` for a channel without MadGraph. |
 | `madgraph_prebuilt` | `True` when the compiled FxFx process was downloaded instead of compiled in the run. |
 | `madgraph_reason` | Why the compiled FxFx process was not used; `None` when it was. |
 
@@ -229,7 +228,10 @@ compiled in the pinned sim image: a download URL, the sha256 of the file,
 and the init config it was built from with that file's sha256. The file is
 kept in `<cache>/simulate/madgraph/<sha256>.tgz`. `cfg.madgraph_processes`
 holds them as `MadGraphProcess` entries. A file from `COLLIDERML_MADGRAPH_URL`
-is checked against the same size and sha256.
+is checked against the same size and sha256. Under `madgraph_configs` it
+lists the sha256 of the init and generation configs of the `fxfx` and
+`simple` processes, which name the process of a run
+(`cfg.madgraph_configs`).
 
 ## Auto-cloning the production repo
 
