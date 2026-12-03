@@ -6,7 +6,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
-## [0.5.2] - 2026-12-02
+## [0.5.2] - 2026-12-03
 
 ### Changed
 - [library] When the compiled FxFx ttbar MadGraph process cannot be used (failed download, size or sha256 mismatch, another sim image, changed MadGraph configs or build scripts), the run uses the simple process: `p p > t t~` at NLO without extra jets, the ttbar process of 0.5.0, compiled in the run in about 5 minutes. A warning at the start of the run says why, that the events have fewer tracks (about 46 per event against 53 with the FxFx process in our tests, 62 in the released samples), and how to compile the FxFx process instead. In 0.5.1 the run compiled the FxFx process, which takes hours.
