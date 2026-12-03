@@ -476,24 +476,23 @@ def _resolve_production_ref() -> str:
 
 
 def production_checkout_dir(ref: str, cache_root: Optional[Path] = None) -> Path:
-    """Cache directory of the pipeline checkout at ``ref``: ``<cache_root>/production/<ref>``.
+    """Cache directory of the pipeline checkout at ``ref``: ``<cache_root>/production/<sha256 of ref>``.
 
     Each ref has its own checkout, so runs at different refs never change
-    each other's pipeline code. A ref of at most 64 letters, digits, ``.``,
-    ``_`` and ``-`` (not starting with ``.``) is used as it is. Any other ref
-    becomes its first 40 such characters, ``~`` and the sha256 of the ref:
-    git refs cannot contain ``~``, so the two kinds of names never collide.
+    each other's pipeline code. The name is the sha256 of the ref, so no two
+    refs share a directory on any file system; ``git -C <dir> describe
+    --tags`` shows which version a checkout holds.
     """
     root = (cache_root or default_cache_root()).expanduser().resolve()
-    if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}", ref):
-        name = ref
-    else:
-        name = f"{re.sub(r'[^A-Za-z0-9._-]', '_', ref).lstrip('.')[:40]}~{hashlib.sha256(ref.encode()).hexdigest()}"
-    return root / "production" / name
+    return root / "production" / hashlib.sha256(ref.encode()).hexdigest()
 
 
 def _git(*args: str, timeout: int = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], capture_output=True, text=True, timeout=timeout)
+    """Run git; a timeout is a failed command (exit 124), like any other git failure."""
+    try:
+        return subprocess.run(["git", *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(["git", *args], 124, stdout="", stderr=f"timed out after {timeout} s")
 
 
 def _commit(clone_dir: Path, rev: str) -> Optional[str]:
@@ -583,9 +582,9 @@ def clone_colliderml_production(
     # Existing checkout of this ref: move it only if the fetched ref points elsewhere.
     head = _commit(clone_dir, "HEAD")
     fetched = _git("-C", str(clone_dir), "fetch", "--quiet", "origin", target_ref, timeout=300)
+    if fetched.returncode != 0 and head is not None:
+        return clone_dir  # offline, or the fetch failed: keep the checkout as it is
     want = _commit(clone_dir, "FETCH_HEAD") if fetched.returncode == 0 else None
-    if want is None and head is not None:
-        return clone_dir  # offline or fetch failed: keep the checkout as it is
     if want is not None and want == head:
         return clone_dir
     if want is not None:

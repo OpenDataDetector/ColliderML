@@ -13,6 +13,7 @@ Or just the runtime smoke test (no network needed)::
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -448,15 +449,15 @@ def test_each_ref_has_its_own_checkout(tmp_path: Path, origin: Path) -> None:
     cache = tmp_path / "cache"
     v1 = clone_colliderml_production(cache_root=cache, ref="v1")
     v2 = clone_colliderml_production(cache_root=cache, ref="v2")
-    assert v1 == cache.resolve() / "production" / "v1" and v2.name == "v2"
+    assert v1 == cache.resolve() / "production" / hashlib.sha256(b"v1").hexdigest() and v1 != v2
     assert (v1 / "version.txt").read_text() == "v1" and (v2 / "version.txt").read_text() == "v2"
     # the same ref again: same directory, nothing moved
     assert clone_colliderml_production(cache_root=cache, ref="v1") == v1
     assert (v1 / "version.txt").read_text() == "v1"
-    assert sorted(p.name for p in (cache / "production").iterdir()) == ["v1", "v2"]
+    assert len(list((cache / "production").iterdir())) == 2
 
 
-def test_a_branch_checkout_follows_the_branch(tmp_path: Path, origin: Path) -> None:
+def test_a_branch_checkout_follows_the_branch(tmp_path: Path, origin: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cache = tmp_path / "cache"
     main = clone_colliderml_production(cache_root=cache, ref="main")
     assert (main / "version.txt").read_text() == "v2"
@@ -464,6 +465,17 @@ def test_a_branch_checkout_follows_the_branch(tmp_path: Path, origin: Path) -> N
     _run_git(origin, "commit", "-q", "-am", "v3")
     assert clone_colliderml_production(cache_root=cache, ref="main") == main
     assert (main / "version.txt").read_text() == "v3"
+    # a fetch that times out keeps the checkout
+    real_run = docker_mod.subprocess.run
+
+    def slow_fetch(cmd, **kw):
+        if "fetch" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(docker_mod.subprocess, "run", slow_fetch)
+    assert clone_colliderml_production(cache_root=cache, ref="main") == main
+    monkeypatch.setattr(docker_mod.subprocess, "run", real_run)
     # offline, the checkout stays at the last fetched commit
     subprocess.run(["git", "-C", str(main), "remote", "set-url", "origin", str(tmp_path / "gone")], check=True)
     assert clone_colliderml_production(cache_root=cache, ref="main") == main
@@ -476,12 +488,11 @@ def test_a_commit_ref_and_a_ref_with_a_slash(tmp_path: Path, origin: Path) -> No
     assert (clone_colliderml_production(cache_root=cache, ref=sha) / "version.txt").read_text() == "v1"
     _run_git(origin, "branch", "feature/x", "v1")
     checkout = clone_colliderml_production(cache_root=cache, ref="feature/x")
-    assert checkout.parent == cache.resolve() / "production" and "/" not in checkout.name
-    assert checkout.name.startswith("feature_x~") and (checkout / "version.txt").read_text() == "v1"
-    # a branch literally named like that checkout gets its own directory
-    _run_git(origin, "branch", checkout.name.replace("~", "-")[:60], "v2")
-    other = clone_colliderml_production(cache_root=cache, ref=checkout.name.replace("~", "-")[:60])
-    assert other != checkout and (other / "version.txt").read_text() == "v2"
+    assert checkout.parent == cache.resolve() / "production" and (checkout / "version.txt").read_text() == "v1"
+    # refs that differ only in case or in characters a path cannot hold get their own directories
+    _run_git(origin, "branch", "Feature/x", "v2")
+    other = clone_colliderml_production(cache_root=cache, ref="Feature/x")
+    assert other.name.lower() != checkout.name.lower() and (other / "version.txt").read_text() == "v2"
     assert (checkout / "version.txt").read_text() == "v1"
     long_ref = "b" * 250
     _run_git(origin, "branch", long_ref, "v2")
@@ -517,7 +528,7 @@ def test_a_clone_that_loses_the_race_uses_the_other_checkout(
     checkout = clone_colliderml_production(cache_root=cache, ref="v1")
     monkeypatch.setattr(docker_mod.os, "rename", real_rename)
     assert (checkout / "marker").read_text() == "other run"
-    assert [p.name for p in (cache / "production").iterdir()] == ["v1"]
+    assert [p.name for p in (cache / "production").iterdir()] == [checkout.name]
 
 
 def test_existing_directory_without_git_is_left_alone(

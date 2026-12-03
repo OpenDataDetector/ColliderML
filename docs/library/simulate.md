@@ -238,7 +238,7 @@ lists the sha256 of the init and generation configs of the `fxfx` and
 The pipeline scripts, YAML stage configs, and container bootstrap script
 live in [`OpenDataDetector/colliderml-production`](https://github.com/OpenDataDetector/colliderml-production).
 The public library clones that repository on first use into
-`<cache>/production/<ref>/`, one checkout per ref, and mounts it inside the
+`<cache>/production/<sha256 of the ref>/`, one checkout per ref, and mounts it inside the
 container as `/workspace`. Runs at different refs at the same time each use
 their own checkout.
 

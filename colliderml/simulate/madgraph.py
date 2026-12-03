@@ -450,7 +450,7 @@ def choose_process(
         reason = _inputs_match(process, prod_root)
     if reason is None and process is not None:
         destination = process_destination(prod_root / process.init_config, output_dir)
-        source = "$" + ENV_MADGRAPH_URL if url else process.url
+        source = "$" + ENV_MADGRAPH_URL if url else None
         try:
             cached = download_process(replace(process, url=url or process.url), cache_dir, source=source, quiet=quiet)
             return MadGraphChoice(FXFX, True, None, manifest, hashes, cached=cached, destination=destination)

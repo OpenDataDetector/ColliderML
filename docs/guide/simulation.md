@@ -119,7 +119,7 @@ reconstruction image.
 2. You are asked before each image is pulled. In a non-interactive session
    the pull goes ahead.
 3. The pipeline code (`colliderml-production`) is cloned into
-   `~/.cache/colliderml/simulate/production/<ref>/`, at the version this
+   `~/.cache/colliderml/simulate/production/`, at the version this
    release of the library is pinned to.
 4. For ttbar, the MadGraph process compiled in the pinned sim image (382 MB)
    is downloaded into the same cache and checked against its sha256. The
@@ -502,7 +502,7 @@ Everything is under `$COLLIDERML_CACHE` (default `~/.cache/colliderml/`):
 ```
 ~/.cache/colliderml/simulate/
 ├── production/
-│   └── pipeline-v0.3.3/            # the pipeline code, one checkout per version
+│   └── <sha256 of the ref>/        # the pipeline code, one checkout per version
 ├── madgraph/                       # compiled MadGraph processes, named by sha256 (382 MB for ttbar)
 └── container_cache/
     └── g4data/                     # Geant4 physics data (~2 GB)
