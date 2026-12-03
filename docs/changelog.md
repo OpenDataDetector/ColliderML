@@ -9,7 +9,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ### Changed
 - [library] When the compiled FxFx ttbar MadGraph process cannot be used (failed download, size or sha256 mismatch, another sim image, changed MadGraph configs or build scripts), the run uses the simple process: `p p > t t~` at NLO without extra jets, the ttbar process of 0.5.0, compiled in the run in about 5 minutes. A warning at the start of the run says why, that the events have fewer tracks (about 46 per event against 53 with the FxFx process in our tests, 62 in the released samples), and how to compile the FxFx process instead. In 0.5.1 the run compiled the FxFx process, which takes hours.
 - [library] The pinned pipeline is `pipeline-v0.3.3`, which adds the configs of the simple process. The compiled process is also used only if `setup_container_env.sh` and the MadGraph generation config are the ones it was built with.
-- [library] A failed download is reported by the kind of failure (HTTP status, system error, size or checksum), without the URL, which can carry credentials.
+- [library] A failed download is reported by the kind of failure (HTTP status, error code, TLS, size or checksum), without the URL or host, which can carry credentials. Cache errors also fall back.
 - [library] `colliderml.simulate.madgraph.use_prebuilt_process`, added in 0.5.1 for `simulate()`, is replaced by `choose_process` and `place_prebuilt`.
 
 ### Added

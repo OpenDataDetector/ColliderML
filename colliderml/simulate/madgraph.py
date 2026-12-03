@@ -22,11 +22,13 @@ reads it and drops the Init stage.
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import http.client
 import os
 import shutil
+import ssl
 import stat
 import tempfile
 import urllib.error
@@ -78,25 +80,30 @@ def file_sha256(path: Path) -> str:
 class DownloadError(RuntimeError):
     """The compiled process could not be downloaded or failed its check.
 
-    The message names the kind of failure only (HTTP status, system error,
-    size or checksum), never the URL or a file name, which can carry
+    The message names the kind of failure only (HTTP status, error code,
+    size or checksum), never the URL, a host or a file name, which can carry
     credentials.
     """
 
 
 def _failure(exc: BaseException) -> str:
+    """A fixed description of a download or cache error: no text taken from the error itself."""
     if isinstance(exc, urllib.error.HTTPError):
         return f"HTTP {exc.code}"
     if isinstance(exc, urllib.error.URLError):
-        return _failure(exc.reason) if isinstance(exc.reason, OSError) else "URL error"
+        return _failure(exc.reason) if isinstance(exc.reason, BaseException) else "URL error"
+    if isinstance(exc, ssl.SSLError):
+        return "TLS error"
     if isinstance(exc, OSError):
-        return exc.strerror or type(exc).__name__
+        return errno.errorcode.get(exc.errno or 0, type(exc).__name__)
     if isinstance(exc, http.client.HTTPException):
         return "the transfer broke off"
     return type(exc).__name__
 
 
-def download_process(process: MadGraphProcess, cache_dir: Path, *, source: str, quiet: bool = False) -> Path:
+def download_process(
+    process: MadGraphProcess, cache_dir: Path, *, quiet: bool = False, source: Optional[str] = None
+) -> Path:
     """Return the cached process file, downloading and checking it if needed.
 
     The file is kept as ``<cache_dir>/<sha256>.tgz``. Each download goes to a
@@ -105,17 +112,20 @@ def download_process(process: MadGraphProcess, cache_dir: Path, *, source: str, 
     file.
 
     Args:
-        source: How the download location is named in the progress message.
+        source: How the download location is named in the progress message
+            (default: ``process.url``).
 
     Raises:
         DownloadError: If the download fails or the file is not the pinned one.
+        OSError: If the cache directory cannot be used.
     """
     cache_dir.mkdir(parents=True, exist_ok=True)
     target = cache_dir / f"{process.sha256}.tgz"
     if target.is_file() and not target.is_symlink() and file_sha256(target) == process.sha256:
         return target
     if not quiet:
-        print(f"Downloading the compiled MadGraph process ({process.size / 1e6:.0f} MB) from {source}", flush=True)
+        print(f"Downloading the compiled MadGraph process ({process.size / 1e6:.0f} MB) from {source or process.url}",
+              flush=True)
     fd, tmp_name = tempfile.mkstemp(dir=cache_dir, prefix=f".{process.sha256}.", suffix=".part")
     tmp = Path(tmp_name)
     try:
@@ -437,6 +447,8 @@ def choose_process(
             return MadGraphChoice(FXFX, True, None, manifest, hashes, cached=cached, destination=destination)
         except DownloadError as exc:
             reason = f"the download failed ({exc})"
+        except OSError as exc:  # the cache directory
+            reason = f"the download cache cannot be used ({_failure(exc)})"
     assert reason is not None
     if mode == "compile" or not try_prebuilt:
         return compiled(manifest, reason)

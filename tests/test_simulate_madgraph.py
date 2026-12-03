@@ -157,6 +157,30 @@ def test_download_failures_name_no_url(tmp_path: Path, url: str) -> None:
     assert list((tmp_path / "cache").iterdir()) == []
 
 
+def test_tls_and_cache_errors_name_no_host_or_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import ssl
+
+    setup = _setup(tmp_path)
+
+    def tls(url, timeout):
+        raise mg_mod.urllib.error.URLError(ssl.SSLCertVerificationError(1, "hostname 'SECRET.example' mismatch"))
+
+    monkeypatch.setattr(mg_mod.urllib.request, "urlopen", tls)
+    choice = _choose(tmp_path, setup)
+    assert choice.process == "simple" and choice.reason == "the download failed (TLS error)"
+    monkeypatch.undo()
+    blocker = tmp_path / "SECRETfile"
+    blocker.write_text("not a directory")
+    for mode in ("auto", "compile"):
+        choice = _choose(tmp_path, setup, mode=mode, cache_dir=blocker / "madgraph")
+        assert not choice.prebuilt and "cache cannot be used" in choice.reason and "SECRET" not in choice.reason
+
+
+def test_download_process_keeps_its_0_5_1_signature(tmp_path: Path) -> None:
+    process = _setup(tmp_path)[1]
+    assert mg_mod.download_process(process, tmp_path / "cache", quiet=True).read_bytes() == b"compiled process"
+
+
 def test_a_failed_download_falls_back_to_the_simple_process(tmp_path: Path) -> None:
     setup = _setup(tmp_path)
     unreachable = "http://127.0.0.1:9/madgraph_process.tgz"
