@@ -12,7 +12,7 @@
 production_repo: "https://github.com/OpenDataDetector/ColliderML-Production.git"
 
 # Git tag (or branch, or commit) of that repository.
-production_ref: "pipeline-v0.3.2"
+production_ref: "pipeline-v0.3.3"
 
 # Generation, Geant4, ACTS digitisation and tracking, truth tables, packaging.
 # This is the sw:pr-8 build, pinned by digest.
@@ -23,12 +23,25 @@ sim_image: "ghcr.io/opendatadetector/sw@sha256:31dc28312308e87d7406c1b494b1eed46
 # (recipe: image/colliderml-reco/ in the production repository).
 reco_image: "ghcr.io/opendatadetector/colliderml-reco@sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9"
 
+# sha256 of the MadGraph init and generation configs of each known process, in
+# production_ref above. A run records the name whose configs it runs, or
+# "custom" when they match none.
+madgraph_configs:
+  ttbar:
+    fxfx:
+      madgraph_init: "e6b80c8e6284da59beb6b7a397c67c4c706fc9da5eb37e9ddac98265942186a1"
+      madgraph_generation: "0fbd77d12d82974ae95d42ccd13c1357db2e279adb506b4b190b20a35aa8f8d8"
+    simple:
+      madgraph_init: "bfafa4dd17b9165387a9074874541c939ee35153f15a2bf0bad87917c3f8d114"
+      madgraph_generation: "4e803f6aa1822db4ab22c4180e4cc75d72aca6e8a43a1324b9e6f6aabe39c7e4"
+
 # MadGraph processes compiled in sim_image, downloaded instead of running the
 # MadGraph Init stage (hours for the merged ttbar process). Used only with the
-# sim_image above and a production checkout whose init config and build scripts
-# have the checksums below; otherwise, or if the download fails, the run
-# compiles the process. The file is checked against size and sha256 and kept in
-# the cache directory.
+# sim_image above, the fxfx configs above and build scripts with the checksums
+# below. Otherwise, or if the download fails, the run uses the simple process
+# (NLO ttbar without extra jets, compiled in the run), or with
+# madgraph_process="compile" compiles the checkout's configs. The file is
+# checked against size and sha256 and kept in the cache directory.
 madgraph_processes:
   ttbar:
     # p p > t t~ + 0, 1, 2 jets at NLO, FxFx merged (the released samples' settings),
@@ -43,3 +56,4 @@ madgraph_processes:
       scripts/simulation/utils/madgraph_utils.py: "9ac2cdd4cb4f2babea7d6271a4e0afe5876dcc4932515ce1720ffc8af93483ec"
       scripts/simulation/utils/config.py: "4aa137984202a969857b2ca8450799d8c969d0c74b9ef94a783a6a56e895ae7b"
       scripts/cli/docker_stage_env.sh: "c52b02046907a0a5a9b4c25429ef7b8c257665364fb4097dcf43a8b74f33decf"
+      scripts/cli/setup_container_env.sh: "7fb4d26110783b8592d6d597f0b9689ec182cbd344efb7c668f6cbe8f08161c3"

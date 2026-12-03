@@ -6,6 +6,23 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-03
+
+### Changed
+- [library] When the compiled FxFx ttbar MadGraph process cannot be used (failed download, size or sha256 mismatch, another sim image, changed MadGraph configs or build scripts), the run uses the simple process: `p p > t t~` at NLO without extra jets, the ttbar process of 0.5.0, compiled in the run in about 5 minutes. A warning at the start of the run says why, that the events have fewer tracks (about 46 per event against 53 with the FxFx process in our tests, 62 in the released samples), and how to compile the FxFx process instead. In 0.5.1 the run compiled the FxFx process, which takes hours.
+- [library] The pinned pipeline is `pipeline-v0.3.3`, which adds the configs of the simple process. The compiled process is also used only if `setup_container_env.sh` and the MadGraph generation config are the ones it was built with.
+- [library] Each pipeline ref has its own checkout in `<cache>/production/<sha256 of the ref>/`, so runs at different refs at the same time (for example with `COLLIDERML_PRODUCTION_REF`) no longer switch each other's pipeline code. A run whose checkout is already at the ref's commit does not touch it, and without network a checkout stays where it is. The single checkout of 0.5.1, `<cache>/colliderml-production/`, is no longer used and can be deleted.
+- [library] A new pipeline checkout is a shallow fetch of the ref, so `COLLIDERML_PRODUCTION_REF` takes a tag, a branch, a full `refs/...` name or a commit hash.
+- [library] On native Windows the downloaded MadGraph process is put in place with plain paths (0.5.1 compiled the process there).
+- [library] A failed download is reported by the kind of failure (HTTP status, error code, TLS, size or checksum), without the URL or host, which can carry credentials. Cache errors also fall back.
+- [library] `colliderml.simulate.madgraph.use_prebuilt_process`, added in 0.5.1 for `simulate()`, is replaced by `choose_process` and `place_prebuilt`.
+
+### Added
+- [library] `simulate(madgraph_process=...)`, `colliderml simulate --madgraph-process` and `COLLIDERML_MADGRAPH_PROCESS`: `auto` (default, as above), `compile` (compile the FxFx process when the compiled copy cannot be used, hours) and `simple` (always the simple process).
+- [library] `COLLIDERML_MADGRAPH_URL` sets another download location of the compiled process, for example a `file://` URL behind a firewall. The file is checked against the pinned size and sha256.
+- [library] `SimulationResult.madgraph_process` (`fxfx` or `simple` when the run's MadGraph init and generation configs have the pinned sha256, else `custom`), `madgraph_prebuilt` and `madgraph_reason`, and `run_metadata.json` in `configs/<run_id>/` (and in `parquet/` of a particle-flow run) with the library version, the pipeline ref and commit, the images, the MadGraph process of the run and the sha256 of its MadGraph configs.
+- [docs] The Local Simulation guide has a section on the MadGraph process, with a note for machines behind a firewall.
+
 ## [0.5.1] - 2026-12-02
 
 ### Added

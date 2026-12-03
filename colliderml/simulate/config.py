@@ -68,6 +68,8 @@ class PipelineConfig:
         reco_image: Image for calorimeter digitisation and Pandora.
         madgraph_processes: Compiled MadGraph processes by channel, built in
             ``sim_image`` (see :class:`MadGraphProcess`).
+        madgraph_configs: sha256 of the MadGraph stage configs of each known
+            process, by channel, process name (``fxfx``, ``simple``) and stage.
     """
 
     production_repo: str
@@ -75,6 +77,7 @@ class PipelineConfig:
     sim_image: str
     reco_image: str
     madgraph_processes: Dict[str, MadGraphProcess] = field(default_factory=dict)
+    madgraph_configs: Dict[str, Dict[str, Dict[str, str]]] = field(default_factory=dict)
 
 
 def load_pipeline_config(environ: Optional[Mapping[str, str]] = None) -> PipelineConfig:
@@ -116,7 +119,13 @@ def load_pipeline_config(environ: Optional[Mapping[str, str]] = None) -> Pipelin
                 f"{_CONFIG_FILENAME}: madgraph_processes.{channel} needs url, sha256, size, "
                 f"init_config and init_config_sha256 ({exc})."
             ) from exc
-    return PipelineConfig(**values, madgraph_processes=processes)
+    known: Dict[str, Dict[str, Dict[str, str]]] = {}
+    for channel, names in (data.get("madgraph_configs") or {}).items():
+        known[str(channel)] = {
+            str(name): {str(stage): str(sha).lower() for stage, sha in stages.items()}
+            for name, stages in names.items()
+        }
+    return PipelineConfig(**values, madgraph_processes=processes, madgraph_configs=known)
 
 
 __all__ = ["ENV_OVERRIDES", "MadGraphProcess", "PipelineConfig", "load_pipeline_config"]

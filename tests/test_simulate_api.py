@@ -146,7 +146,17 @@ def _install_simulate_stubs(
             cfg = {"events": -1 if stage.stage in all_events else 10, "pileup": 10, "seed": 42}
             if stage.stage == "package_parquet":
                 cfg = {"run_size": 10, "chunk_size": 10}
+            if stage.stage in ("madgraph_init", "madgraph_generation"):
+                cfg.update(campaign="docker_test", dataset="ttbar", version="v1",
+                           common={"output_base_dir": "/output"})
+                if stage.stage == "madgraph_init":
+                    cfg["mg_generate_command"] = "generate p p > t t~ [QCD]\nadd process p p > t t~ j [QCD]\n"
             (cfg_dir / stage.config).write_text(_yaml.safe_dump(cfg))
+            if stage.stage in ("madgraph_init", "madgraph_generation"):
+                simple = dict(cfg, version="v1_simple")
+                if stage.stage == "madgraph_init":
+                    simple["mg_generate_command"] = "generate p p > t t~ [QCD]\n"
+                (cfg_dir / stage.config.replace(".yaml", "_simple.yaml")).write_text(_yaml.safe_dump(simple))
             manifest.append(
                 {
                     "name": stage.name,
@@ -172,12 +182,20 @@ def _install_simulate_stubs(
     monkeypatch.setattr(api_mod, "pull_image", fake_pull_image)
     monkeypatch.setattr(api_mod, "clone_colliderml_production", fake_clone)
     monkeypatch.setattr(api_mod, "generate_stage_manifest", fake_generate_stage_manifest)
-    def fake_use_prebuilt_process(manifest: List[Dict[str, str]], **kwargs: Any):
+    def fake_choose_process(manifest: List[Dict[str, str]], **kwargs: Any):
         captured["prebuilt"] = kwargs
-        return manifest, None
+        choice = captured.get("choice")
+        if choice is None or choice.manifest:
+            return choice
+        from dataclasses import replace
+
+        from colliderml.simulate.madgraph import simple_manifest
+
+        run = simple_manifest(manifest, kwargs["prod_root"]) if choice.process == "simple" else manifest
+        return replace(choice, manifest=run)
 
     monkeypatch.setattr(api_mod, "run_pipeline", fake_run_pipeline)
-    monkeypatch.setattr(api_mod, "use_prebuilt_process", fake_use_prebuilt_process)
+    monkeypatch.setattr(api_mod, "choose_process", fake_choose_process)
     monkeypatch.setattr(api_mod, "runtime_settings", lambda rt: api_mod.RuntimeSettings())
     return captured
 
@@ -233,11 +251,110 @@ def test_simulate_passes_the_default_threads_and_the_prebuilt_switch(
     simulate(channel="ttbar", events=10, output_dir=tmp_path / "a", quiet=True)
     assert captured["prebuilt"]["channel"] == "ttbar"
     assert captured["prebuilt"]["output_dir"] == (tmp_path / "a").resolve()
+    assert captured["prebuilt"]["try_prebuilt"] is True and captured["prebuilt"]["mode"] == "auto"
     assert used["threads"] == 6
-    del captured["prebuilt"]
     simulate(channel="ttbar", events=10, output_dir=tmp_path / "b", quiet=True, prebuilt_madgraph=False, threads=3)
-    assert "prebuilt" not in captured
+    assert captured["prebuilt"]["try_prebuilt"] is False
     assert used["threads"] == 3
+
+
+def _metadata(result: SimulationResult) -> Dict[str, Any]:
+    import json
+
+    return json.loads(result.metadata_path.read_text())
+
+
+def test_fallback_to_the_simple_process_warns_and_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    import yaml
+
+    from colliderml.simulate.madgraph import MadGraphChoice
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    captured["choice"] = MadGraphChoice("simple", False, "the download failed (Connection refused)")
+    result = simulate(preset="ttbar-pflow-quick", output_dir=tmp_path / "out", quiet=True)
+    err = capsys.readouterr().err
+    assert err.count("warning: the compiled FxFx ttbar MadGraph process cannot be used") == 1
+    assert "download failed (Connection refused)" in err and "--madgraph-process compile" in err
+    stages = {m["stage"]: m for m in captured["run_pipeline"][0]["stage_manifest"]}
+    assert "madgraph_init" in stages  # the simple process is compiled in the run
+    for stage in ("madgraph_init", "madgraph_generation"):
+        path = tmp_path / "out" / stages[stage]["config_path"][len("/output/"):]
+        assert path.name.endswith("_simple.yaml")
+        assert yaml.safe_load(path.read_text())["version"] == "v1_simple"
+    assert (result.madgraph_process, result.madgraph_prebuilt) == ("simple", False)
+    meta = _metadata(result)
+    assert meta["madgraph"]["process"] == "simple" and meta["madgraph"]["reason"] == result.madgraph_reason
+    assert meta["channel"] == "ttbar" and meta["events"] == 10 and meta["sim_image"]
+
+
+def test_compile_opt_in_keeps_the_fxfx_configs_and_says_it_takes_hours(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from colliderml.simulate.madgraph import MadGraphChoice
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    captured["choice"] = MadGraphChoice("fxfx", False, "the run uses another sim image")
+    monkeypatch.setenv("COLLIDERML_MADGRAPH_PROCESS", "compile")
+    result = simulate(channel="ttbar", events=5, output_dir=tmp_path / "out", quiet=True)
+    assert captured["prebuilt"]["mode"] == "compile"
+    assert "This takes hours" in capsys.readouterr().err
+    configs = [m["config_path"] for m in captured["run_pipeline"][0]["stage_manifest"]]
+    assert configs[0].endswith("madgraph_init__madgraph_init_config.yaml")
+    assert (result.madgraph_process, result.madgraph_prebuilt) == ("fxfx", False)
+    assert _metadata(result)["madgraph"]["process"] == "fxfx"
+
+
+def test_prebuilt_process_is_placed_and_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                  capsys: pytest.CaptureFixture) -> None:
+    from colliderml.simulate.madgraph import MadGraphChoice
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    cached = tmp_path / ("a" * 64 + ".tgz")
+    cached.write_bytes(b"process")
+    dest = (tmp_path / "out").resolve() / "docker_test/ttbar/v1/madgraph_process.tgz"
+    captured["choice"] = MadGraphChoice("fxfx", True, cached=cached, destination=dest)
+    result = simulate(preset="ttbar-pflow-quick", output_dir=tmp_path / "out", quiet=True)
+    assert "warning" not in capsys.readouterr().err
+    assert dest.read_bytes() == b"process"
+    assert "madgraph_init" not in [m["stage"] for m in captured["run_pipeline"][0]["stage_manifest"]]
+    assert (result.madgraph_process, result.madgraph_prebuilt, result.madgraph_reason) == ("fxfx", True, None)
+    meta = _metadata(result)["madgraph"]
+    assert (meta["process"], meta["prebuilt"], meta["reason"]) == ("fxfx", True, None)
+
+
+def test_a_channel_without_madgraph_records_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_simulate_stubs(monkeypatch, tmp_path)
+    result = simulate(channel="higgs_portal", events=3, output_dir=tmp_path / "out", quiet=True)
+    assert result.madgraph_process is None and _metadata(result)["madgraph"] is None
+
+
+def test_real_choice_falls_back_when_the_checkout_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from colliderml.simulate import madgraph as mg_mod
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    monkeypatch.setattr(api_mod, "choose_process", mg_mod.choose_process)
+    monkeypatch.setattr(api_mod, "default_cache_root", lambda: tmp_path / "cache")
+    result = simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
+    # the stub configs are not the pinned ones: nothing downloaded, and the simple
+    # configs run, recorded as custom since they are not the pinned simple ones either
+    assert result.madgraph_process == "custom" and "not the pinned FxFx" in result.madgraph_reason
+    assert not (tmp_path / "cache").exists()
+    assert "madgraph_process='custom'" in capsys.readouterr().err
+    assert len(_metadata(result)["madgraph"]["config_sha256"]) == 2
+    assert captured["run_pipeline"][0]["stage_manifest"][0]["config_path"].endswith("_simple.yaml")
+
+
+def test_an_unknown_madgraph_process_is_refused_before_anything_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="madgraph_process must be one of"):
+        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", madgraph_process="fast")
+    assert not captured["pull_image"]
 
 
 def test_too_few_showered_events_stop_the_run_after_madgraph(tmp_path: Path) -> None:
@@ -705,3 +822,73 @@ class TestRuntimeOverrides:
         )
         cfg = yaml.safe_load(_host_path(tmp_path / "out", new[0]["config_path"]).read_text())
         assert cfg["hard_scatter_file"] == expected
+
+
+def test_remote_runs_refuse_an_explicit_madgraph_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValueError, match="local runs only"):
+        simulate(channel="ttbar", events=4, remote=True, madgraph_process="simple")
+
+
+def test_metadata_next_to_the_tables_is_best_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    _install_simulate_stubs(monkeypatch, tmp_path)
+    real_write = Path.write_text
+
+    def fake_run_pipeline(**kwargs: Any) -> List[StageRun]:
+        (Path(kwargs["output_dir"]) / "parquet").mkdir()
+        return [StageRun(name=s["name"], stage=s["stage"], returncode=0) for s in kwargs["stage_manifest"]]
+
+    def refusing_write(self: Path, *args: Any, **kwargs: Any) -> int:
+        if self.parent.name == "parquet":
+            raise PermissionError("root-owned")
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(api_mod, "run_pipeline", fake_run_pipeline)
+    monkeypatch.setattr(Path, "write_text", refusing_write)
+    result = simulate(preset="ttbar-pflow-quick", output_dir=tmp_path / "out", quiet=True)
+    assert "could not write" in capsys.readouterr().err
+    assert result.metadata_path.is_file()
+
+
+def test_a_placement_error_stops_with_a_clear_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from colliderml.simulate.madgraph import MadGraphChoice
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    captured["choice"] = MadGraphChoice("fxfx", True, cached=tmp_path / ("a" * 64 + ".tgz"), destination=tmp_path / "x.tgz")
+
+    def failing_place(manifest: Any, choice: Any, out: Any) -> Any:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(api_mod, "place_prebuilt", failing_place)
+    with pytest.raises(RuntimeError, match="Could not put the compiled MadGraph process"):
+        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
+    assert not captured["run_pipeline"]
+
+
+def test_no_warning_before_a_missing_simple_config_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from colliderml.simulate import madgraph as mg_mod
+
+    captured = _install_simulate_stubs(monkeypatch, tmp_path)
+    monkeypatch.setattr(api_mod, "choose_process", mg_mod.choose_process)
+    real = api_mod.generate_stage_manifest
+
+    def older(channel: str, **kw: Any) -> Any:
+        manifest = real(channel, **kw)
+        (tmp_path / "prod/configs_development/docker_test/ttbar/madgraph_init_config_simple.yaml").unlink()
+        return manifest
+
+    monkeypatch.setattr(api_mod, "generate_stage_manifest", older)
+    with pytest.raises(FileNotFoundError, match="no simple MadGraph process"):
+        simulate(channel="ttbar", events=4, output_dir=tmp_path / "out", quiet=True)
+    assert "warning" not in capsys.readouterr().err
+    assert not captured["run_pipeline"]
+
+
+def test_an_invalid_environment_mode_does_not_block_remote_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COLLIDERML_MADGRAPH_PROCESS", "nonsense")
+    called = {}
+    monkeypatch.setattr(api_mod, "_simulate_remote", lambda **kw: called.update(kw) or "ok")
+    assert simulate(channel="ttbar", events=4, remote=True) == "ok"
