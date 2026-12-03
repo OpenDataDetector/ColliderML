@@ -113,18 +113,27 @@ def download_process(
 
     Args:
         source: How the download location is named in the progress message
-            (default: ``process.url``).
+            (default: "the configured URL"; the URL itself can carry credentials).
 
     Raises:
-        DownloadError: If the download fails or the file is not the pinned one.
-        OSError: If the cache directory cannot be used.
+        DownloadError: If the download fails, the file is not the pinned one,
+            or the cache directory cannot be used.
     """
+    try:
+        return _download(process, cache_dir, quiet=quiet, source=source or "the configured URL")
+    except DownloadError:
+        raise
+    except OSError as exc:  # the cache directory
+        raise DownloadError(f"cache: {_failure(exc)}") from None
+
+
+def _download(process: MadGraphProcess, cache_dir: Path, *, quiet: bool, source: str) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     target = cache_dir / f"{process.sha256}.tgz"
     if target.is_file() and not target.is_symlink() and file_sha256(target) == process.sha256:
         return target
     if not quiet:
-        print(f"Downloading the compiled MadGraph process ({process.size / 1e6:.0f} MB) from {source or process.url}",
+        print(f"Downloading the compiled MadGraph process ({process.size / 1e6:.0f} MB) from {source}",
               flush=True)
     fd, tmp_name = tempfile.mkstemp(dir=cache_dir, prefix=f".{process.sha256}.", suffix=".part")
     tmp = Path(tmp_name)
@@ -447,8 +456,6 @@ def choose_process(
             return MadGraphChoice(FXFX, True, None, manifest, hashes, cached=cached, destination=destination)
         except DownloadError as exc:
             reason = f"the download failed ({exc})"
-        except OSError as exc:  # the cache directory
-            reason = f"the download cache cannot be used ({_failure(exc)})"
     assert reason is not None
     if mode == "compile" or not try_prebuilt:
         return compiled(manifest, reason)

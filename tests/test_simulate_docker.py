@@ -464,6 +464,10 @@ def test_a_branch_checkout_follows_the_branch(tmp_path: Path, origin: Path) -> N
     _run_git(origin, "commit", "-q", "-am", "v3")
     assert clone_colliderml_production(cache_root=cache, ref="main") == main
     assert (main / "version.txt").read_text() == "v3"
+    # offline, the checkout stays at the last fetched commit
+    subprocess.run(["git", "-C", str(main), "remote", "set-url", "origin", str(tmp_path / "gone")], check=True)
+    assert clone_colliderml_production(cache_root=cache, ref="main") == main
+    assert (main / "version.txt").read_text() == "v3"
 
 
 def test_a_commit_ref_and_a_ref_with_a_slash(tmp_path: Path, origin: Path) -> None:
@@ -473,7 +477,15 @@ def test_a_commit_ref_and_a_ref_with_a_slash(tmp_path: Path, origin: Path) -> No
     _run_git(origin, "branch", "feature/x", "v1")
     checkout = clone_colliderml_production(cache_root=cache, ref="feature/x")
     assert checkout.parent == cache.resolve() / "production" and "/" not in checkout.name
-    assert checkout.name.startswith("feature_x-") and (checkout / "version.txt").read_text() == "v1"
+    assert checkout.name.startswith("feature_x~") and (checkout / "version.txt").read_text() == "v1"
+    # a branch literally named like that checkout gets its own directory
+    _run_git(origin, "branch", checkout.name.replace("~", "-")[:60], "v2")
+    other = clone_colliderml_production(cache_root=cache, ref=checkout.name.replace("~", "-")[:60])
+    assert other != checkout and (other / "version.txt").read_text() == "v2"
+    assert (checkout / "version.txt").read_text() == "v1"
+    long_ref = "b" * 250
+    _run_git(origin, "branch", long_ref, "v2")
+    assert (clone_colliderml_production(cache_root=cache, ref=long_ref) / "version.txt").read_text() == "v2"
 
 
 def test_an_existing_checkout_works_offline(tmp_path: Path, origin: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -479,13 +479,16 @@ def production_checkout_dir(ref: str, cache_root: Optional[Path] = None) -> Path
     """Cache directory of the pipeline checkout at ``ref``: ``<cache_root>/production/<ref>``.
 
     Each ref has its own checkout, so runs at different refs never change
-    each other's pipeline code. Characters other than letters, digits, ``.``,
-    ``_`` and ``-`` become ``_``, with a short hash of the ref appended.
+    each other's pipeline code. A ref of at most 64 letters, digits, ``.``,
+    ``_`` and ``-`` (not starting with ``.``) is used as it is. Any other ref
+    becomes its first 40 such characters, ``~`` and the sha256 of the ref:
+    git refs cannot contain ``~``, so the two kinds of names never collide.
     """
     root = (cache_root or default_cache_root()).expanduser().resolve()
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", ref)
-    if name != ref or name.startswith("."):
-        name = f"{name.lstrip('.') or 'ref'}-{hashlib.sha256(ref.encode()).hexdigest()[:8]}"
+    if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}", ref):
+        name = ref
+    else:
+        name = f"{re.sub(r'[^A-Za-z0-9._-]', '_', ref).lstrip('.')[:40]}~{hashlib.sha256(ref.encode()).hexdigest()}"
     return root / "production" / name
 
 
@@ -514,8 +517,8 @@ def clone_colliderml_production(
     concurrent runs at different refs (for example with
     ``COLLIDERML_PRODUCTION_REF``) do not switch each other's code. An
     existing checkout is fetched and moved to the ref's current commit only
-    if it is not already there; without network, a ref already in the
-    checkout still works. A new checkout is cloned into a temporary
+    if it is not already there; when the fetch fails (for example without
+    network), the checkout stays where it is. A new checkout is cloned into a temporary
     directory and renamed into place, so two runs starting together do not
     clone into the same directory.
 
@@ -547,7 +550,7 @@ def clone_colliderml_production(
 
     if not clone_dir.exists():
         clone_dir.parent.mkdir(parents=True, exist_ok=True)
-        tmp = Path(tempfile.mkdtemp(dir=clone_dir.parent, prefix=f".{clone_dir.name}."))
+        tmp = Path(tempfile.mkdtemp(dir=clone_dir.parent, prefix=".clone-"))
         try:
             print(f"Cloning {COLLIDERML_PRODUCTION_REPO} @ {target_ref} into {clone_dir} ...")
             cloned = _git("clone", "--quiet", "--depth", "1", "--branch", target_ref,
@@ -577,15 +580,15 @@ def clone_colliderml_production(
                 shutil.rmtree(tmp, ignore_errors=True)
         return clone_dir
 
-    # Existing checkout of this ref: move it only if the ref now points elsewhere.
-    fetched = _git("-C", str(clone_dir), "fetch", "--quiet", "origin", target_ref, timeout=300)
+    # Existing checkout of this ref: move it only if the fetched ref points elsewhere.
     head = _commit(clone_dir, "HEAD")
-    for candidate in (["FETCH_HEAD"] if fetched.returncode == 0 else []) + [target_ref]:
-        want = _commit(clone_dir, candidate)
-        if want is None:
-            continue
-        if want == head:
-            return clone_dir
+    fetched = _git("-C", str(clone_dir), "fetch", "--quiet", "origin", target_ref, timeout=300)
+    want = _commit(clone_dir, "FETCH_HEAD") if fetched.returncode == 0 else None
+    if want is None and head is not None:
+        return clone_dir  # offline or fetch failed: keep the checkout as it is
+    if want is not None and want == head:
+        return clone_dir
+    if want is not None:
         checkout = _git("-C", str(clone_dir), "checkout", "--quiet", "--detach", want)
         if checkout.returncode == 0:
             return clone_dir

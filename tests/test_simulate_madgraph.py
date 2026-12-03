@@ -173,12 +173,22 @@ def test_tls_and_cache_errors_name_no_host_or_path(tmp_path: Path, monkeypatch: 
     blocker.write_text("not a directory")
     for mode in ("auto", "compile"):
         choice = _choose(tmp_path, setup, mode=mode, cache_dir=blocker / "madgraph")
-        assert not choice.prebuilt and "cache cannot be used" in choice.reason and "SECRET" not in choice.reason
+        assert not choice.prebuilt and "(cache: " in choice.reason and "SECRET" not in choice.reason
 
 
-def test_download_process_keeps_its_0_5_1_signature(tmp_path: Path) -> None:
+def test_download_process_keeps_its_0_5_1_signature(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    from dataclasses import replace
+
     process = _setup(tmp_path)[1]
     assert mg_mod.download_process(process, tmp_path / "cache", quiet=True).read_bytes() == b"compiled process"
+    secret = replace(process, url=process.url + "?token=SECRET")
+    with pytest.raises(mg_mod.DownloadError):
+        mg_mod.download_process(secret, tmp_path / "cache2")
+    assert "from the configured URL" in capsys.readouterr().out
+    (tmp_path / "SECRETfile").write_text("not a directory")
+    with pytest.raises(mg_mod.DownloadError, match="cache: ") as err:
+        mg_mod.download_process(process, tmp_path / "SECRETfile" / "x")
+    assert "SECRET" not in str(err.value)
 
 
 def test_a_failed_download_falls_back_to_the_simple_process(tmp_path: Path) -> None:
