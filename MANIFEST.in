@@ -3,6 +3,7 @@ include README.md
 include setup.cfg
 recursive-include tests *
 recursive-include colliderml/simulate *.yaml
+include colliderml/core/schemas.json
 # The VitePress site (docs/) is NOT part of the Python package — it pulled
 # ~5 MB of detector images / event JSON (and a local node_modules with
 # esbuild/TypeScript binaries) into the sdist. Keep it out.

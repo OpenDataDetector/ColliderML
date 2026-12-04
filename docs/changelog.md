@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [Unreleased]
+
+### Added
+- [docs] Data Structure guide page: every column of the Release 1 tables and of the Release 2 pilot v22 tables, with Arrow type, unit and the checks made on the files; how the tables join; events with no objects; Release 1 to Release 2 changes.
+- [library] `colliderml.core.schema`: column names and Arrow types per dataset (`release-1`, `v22-pu0`, `v22-pu200`) and table, from `colliderml/core/schemas.json`, which `scripts/make_schema_json.py` writes from the parquet footers. `missing_columns()` lists the columns a frame lacks.
+
 ## [0.5.2] - 2026-12-03
 
 ### Changed

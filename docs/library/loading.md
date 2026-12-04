@@ -23,6 +23,8 @@ tables = load_tables(cfg)      # dict[str, pl.DataFrame | pl.LazyFrame]
 frames = collect_tables(tables)  # dict[str, pl.DataFrame]
 ```
 
+The columns, units and id links of each table are in [Data Structure](/guide/data-structure).
+
 ## Config fields
 
 - `channels`: string or list (or `"all"`)
