@@ -6,6 +6,9 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+### Fixed
+- [library] Benchmark scores come from the task's own truth. `jets` drew its flavour labels from a random number generator and paired them with predictions by row order; Release 1 has no jet flavour truth, so `evaluate` and `submit` on `jets` now raise `NotImplementedError` until a release has it, and the scorer joins predictions to truth on `(event_id, jet_id)`. `anomaly` took its labels from the submitted `channel` column; it now labels each task-level `event_id` by its source channel (`AnomalyDetectionTask.eval_index()`), and its channels are Release 1 `pu0` channels (SM: `ttbar`, `ggf`, `dihiggs`; BSM: `higgs_portal`, `hidden_valley`, `zprime`) in place of `zmumu_pu0`, `zee_pu0` and `susy_gmsb_pu0`, which do not exist. The scoring tests run in the required CI.
+
 ## [0.5.2] - 2026-12-03
 
 ### Changed
