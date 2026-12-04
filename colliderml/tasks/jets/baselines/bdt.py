@@ -1,10 +1,9 @@
 """Gradient-boosted decision tree baseline for the jet classification task.
 
 Trains a simple scikit-learn ``GradientBoostingClassifier`` on per-event
-kinematic features pulled from the tracks table. The truth labels are
-synthesised deterministically for this baseline — the backend scorer
-uses the canonical truth file when a submission lands via
-:func:`colliderml.tasks.submit`.
+kinematic features pulled from the tracks table, with flavour labels from
+:meth:`JetClassificationTask.load_truth`. Release 1 has no jet flavour
+truth, so the baseline stops with an error until a release ships it.
 
 Usage::
 
@@ -79,6 +78,13 @@ def run_baseline(channel: str, max_events: int, output: Path) -> int:
     import pyarrow.parquet as pq
 
     from colliderml.tasks._loading import load_task_data
+    from colliderml.tasks.jets.task import JetClassificationTask
+
+    try:
+        truth_table = JetClassificationTask().load_truth()
+    except NotImplementedError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
     print(f"Loading tracks for {channel} (max_events={max_events}) ...")
     data = load_task_data(channel, tables=["tracks"], max_events=max_events)
@@ -89,8 +95,18 @@ def run_baseline(channel: str, max_events: int, output: Path) -> int:
         print("No jets found. Is the dataset populated?", file=sys.stderr)
         return 1
 
-    rng = np.random.default_rng(42)
-    truth = rng.choice(["b", "c", "light"], size=len(feats), p=[0.2, 0.2, 0.6])
+    # One jet per event (jet_id 0) until the baseline builds per-jet features.
+    flavour = {
+        int(e): str(f)
+        for e, j, f in zip(
+            truth_table.column("event_id").to_pylist(),
+            truth_table.column("jet_id").to_pylist(),
+            truth_table.column("flavour").to_pylist(),
+        )
+        if int(j) == 0
+    }
+    feats = feats[feats["event_id"].isin(flavour)].reset_index(drop=True)
+    truth = np.asarray([flavour[int(e)] for e in feats["event_id"]])
 
     midpoint = len(feats) // 2
     x_train = feats[FEATURE_COLUMNS].iloc[:midpoint].values

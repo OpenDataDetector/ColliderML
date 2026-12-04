@@ -1,7 +1,7 @@
 """IsolationForest baseline for the anomaly detection task.
 
-Trains on per-event kinematic features from SM channels, then scores a
-mixed held-out set of SM and BSM channels. Higher scores are more
+Trains on per-event kinematic features from SM channel events after the
+eval events, then scores the task's mixed eval set of SM and BSM events. Higher scores are more
 anomalous (the script flips sklearn's sign convention to match the
 task's ``higher_is_better`` contract).
 
@@ -17,14 +17,6 @@ import argparse
 import sys
 from pathlib import Path
 from typing import List
-
-SM_CHANNELS: List[str] = ["ttbar_pu0", "zmumu_pu0", "zee_pu0"]
-BSM_CHANNELS: List[str] = [
-    "higgs_portal_pu0",
-    "susy_gmsb_pu0",
-    "hidden_valley_pu0",
-    "zprime_pu0",
-]
 
 FEATURE_COLUMNS = ["total_pt", "n_tracks", "met", "leading_pt"]
 
@@ -67,12 +59,17 @@ def run_baseline(output: Path, max_events: int = 500) -> int:
     import pyarrow.parquet as pq
 
     from colliderml.tasks._loading import load_task_data
+    from colliderml.tasks.anomaly.task import AnomalyDetectionTask
+
+    task = AnomalyDetectionTask()
+    # Training events start after the eval events of each channel.
+    train_range = (task.EVENTS_PER_CHANNEL, task.EVENTS_PER_CHANNEL + max_events)
 
     print("Loading SM channels for training ...")
     train_feats: List[pd.DataFrame] = []
-    for channel in SM_CHANNELS:
+    for channel in task.SM_CHANNELS:
         try:
-            data = load_task_data(channel, tables=["tracks"], max_events=max_events)
+            data = load_task_data(channel, tables=["tracks"], event_range=train_range)
         except Exception as exc:  # pragma: no cover - per-channel network/cache miss
             print(f"  skipping {channel}: {exc}", file=sys.stderr)
             continue
@@ -88,31 +85,17 @@ def run_baseline(output: Path, max_events: int = 500) -> int:
     iso = IsolationForest(contamination="auto", random_state=42)
     iso.fit(x_train[FEATURE_COLUMNS].values)
 
-    print("Scoring mixed held-out set ...")
-    rows = []
-    for channel in SM_CHANNELS + BSM_CHANNELS:
-        try:
-            data = load_task_data(channel, tables=["tracks"], max_events=max_events // 2)
-        except Exception:
-            continue
-        feats = _event_features(data["tracks"])
-        if feats.empty:
-            continue
-        scores = -iso.score_samples(feats[FEATURE_COLUMNS].values)
-        for evt, score in zip(feats["event_id"], scores):
-            rows.append(
-                {"event_id": int(evt), "channel": channel, "anomaly_score": float(score)}
-            )
-
-    if not rows:
-        print("No held-out events scored.", file=sys.stderr)
+    print("Scoring the task's mixed eval set ...")
+    eval_tracks = task.load_eval_inputs().get("tracks")
+    feats = _event_features(eval_tracks) if eval_tracks is not None else pd.DataFrame()
+    if feats.empty:
+        print("No eval events scored.", file=sys.stderr)
         return 1
-
+    scores = -iso.score_samples(feats[FEATURE_COLUMNS].values)
     table = pa.table(
         {
-            "event_id": [r["event_id"] for r in rows],
-            "channel": [r["channel"] for r in rows],
-            "anomaly_score": [r["anomaly_score"] for r in rows],
+            "event_id": [int(e) for e in feats["event_id"]],
+            "anomaly_score": [float(x) for x in scores],
         }
     )
     pq.write_table(table, output)

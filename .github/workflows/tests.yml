@@ -40,6 +40,12 @@ jobs:
       run: |
         PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -v -p pytest_cov -m "not slow and not integration and not pipeline" --cov=colliderml --cov-report=xml --cov-report=term-missing
 
+    # The benchmark scoring tests carry the `pipeline` marker (excluded above)
+    # but need no network or backend, so they gate merges here.
+    - name: Run benchmark scoring tests
+      run: |
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -v tests/pipeline/test_stage_tasks_evaluate.py
+
     - name: Download benchmark (warn-only)
       run: |
         python benchmarks/download_benchmark.py --warn-only
