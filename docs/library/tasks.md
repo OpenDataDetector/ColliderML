@@ -170,23 +170,41 @@ that particle contributes ≥ 50% of its hits to the track.
 - Required prediction schema: `event_id`, `jet_id`, `prob_b`, `prob_c`,
   `prob_light` (probabilities must sum to 1 per row, ±0.02)
 
-Local `score()` synthesises a deterministic truth label for preview; the
-backend scorer replaces this with canonical truth during `submit()`.
+Release 1 has no jet table and no jet flavour truth, so this task cannot
+be scored yet: `load_truth()`, and with it `evaluate("jets", ...)` and
+`submit("jets", ...)`, raises `NotImplementedError` until a release ships
+jet truth (planned for Release 2). `available` is `False` until then.
+
+`score(preds, truth=None)` joins predictions to the truth table
+(`event_id`, `jet_id`, `flavour` in `b`, `c`, `light`) on
+`(event_id, jet_id)`, so row order does not matter. A predicted jet with
+no truth jet raises `ValueError`, as do duplicate `(event_id, jet_id)`
+rows. `light_rej_70` and `c_rej_70` are `1 / efficiency` of light and of
+c jets on `prob_b` at 70% b-jet efficiency.
 
 ### `anomaly` (`AnomalyDetectionTask`)
 
-- Dataset: virtual `mixed_sm_bsm` (3 SM + 4 BSM channels)
-- Eval range: `(0, 10_000)` per channel
+- Dataset: virtual `mixed_sm_bsm` (3 SM + 3 BSM channels of Release 1)
+- Eval set: source events `[0, 1000)` of each channel, 6000 events in all,
+  with task-level `event_id` in `[0, 6000)`
 - Inputs: `tracks`, `calo_hits`
 - Metrics: `auroc`, `sig_eff_1fpr`
-- Required prediction schema: `event_id`, `channel`, `anomaly_score`
+- Required prediction schema: `event_id` (task-level), `anomaly_score`
 
-SM channels: `ttbar_pu0`, `zmumu_pu0`, `zee_pu0`.
-BSM channels: `higgs_portal_pu0`, `susy_gmsb_pu0`, `hidden_valley_pu0`,
-`zprime_pu0`.
+SM channels: `ttbar_pu0`, `ggf_pu0`, `dihiggs_pu0`.
+BSM channels: `higgs_portal_pu0`, `hidden_valley_pu0`, `zprime_pu0`.
 
-`load_eval_inputs()` silently skips uncached channels, so the task still
-runs when only a subset of BSM datasets is cached locally.
+`eval_index()` returns the eval set as a table of task-level `event_id`,
+source `channel`, `source_event_id` and `is_anomaly`. The task-level ids
+come from a fixed shuffle, so an id does not give away the channel. The
+label of each event is taken from its source channel in this table; a
+`channel` column in the predictions is ignored. Scores are computed on
+the submitted events; ids outside `[0, 6000)` and duplicate ids raise
+`ValueError`. Source events from 1000 on are training data.
+
+`load_eval_inputs()` returns `{"tracks": ...}` with the tracks of all
+channels keyed by task-level `event_id`. It skips channels it cannot
+load, so it still runs when only some channels are cached locally.
 
 ### `tracking_latency` (`TrackingLatencyTask`)
 
