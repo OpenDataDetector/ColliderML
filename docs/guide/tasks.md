@@ -12,8 +12,8 @@ For the API reference, see [`colliderml.tasks`](../library/tasks.md).
 | Task name | Dataset | Inputs | Primary metric | What it measures |
 | :-- | :-- | :-- | :-- | :-- |
 | `tracking` | `ttbar_pu200` | `tracker_hits` | `trackml_eff` | Track reconstruction quality |
-| `jets` | `ttbar_pu0` | `tracks`, `calo_hits` | `btag_auc` | Jet flavour tagging (b / c / light) |
-| `anomaly` | mixed SM + BSM | `tracks`, `calo_hits` | `auroc` | BSM event detection against SM background |
+| `jets` | `ttbar_pu0` | `tracks`, `calo_hits` | `btag_auc` | Jet flavour tagging (b / c / light). Not scorable yet: needs Release 2 jet truth |
+| `anomaly` | mixed SM + BSM (`pu0`) | `tracks`, `calo_hits` | `auroc` | BSM event detection against SM background |
 | `tracking_latency` | `ttbar_pu200` | `tracker_hits` | `events_per_sec` | Inference throughput for tracking |
 | `tracking_small` | `ttbar_pu200` | `tracker_hits` | `trackml_eff` per tier | Tracking under a parameter budget |
 | `data_loading` | `ttbar_pu200` | `tracker_hits` | `events_per_sec_local` | Raw data loading throughput |
@@ -109,7 +109,8 @@ python -m colliderml.tasks.tracking.baselines.ckf \
     --run-dir ./colliderml_output/ttbar_pu200_100evt/runs/0 \
     --output ckf_preds.parquet
 
-# GBDT baseline for jet classification
+# GBDT baseline for jet classification (stops with an error until a
+# release ships jet flavour truth)
 python -m colliderml.tasks.jets.baselines.bdt \
     --channel ttbar_pu0 --max-events 1000 --output bdt_preds.parquet
 
