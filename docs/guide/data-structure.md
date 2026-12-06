@@ -363,6 +363,8 @@ events 0 to 39, rows with fewer than 100 clusters left out:
 | neutral hadron | HCAL only | 311 | 3.34 |
 | all, weighted by energy | | 10,089 | 1.37 |
 
+At PU200 the HCAL-only ratio is lower, 2.8 to 2.9 in the two files checked; the photon and electron ratio is the same.
+
 ### Known issues in v22
 
 | Issue | Checked | Advice |
