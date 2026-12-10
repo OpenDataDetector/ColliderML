@@ -57,6 +57,7 @@ const config = defineConfig({
             { text: 'Platform tutorial', link: '/guide/tutorial' },
             { text: 'Local simulation', link: '/guide/simulation' },
             { text: 'Remote simulation', link: '/guide/remote-simulation' },
+            { text: 'Large-scale production', link: '/guide/production' },
             { text: 'Benchmark tasks', link: '/guide/tasks' },
           ],
         },
