@@ -7,6 +7,8 @@ API is preserved) plus the v0.4.0 additions:
 * :func:`load` — one-liner for downloading and loading a dataset
 * :class:`Event` and :mod:`colliderml.linked` — follow the links between
   particles, tracker hits, calorimeter cells and tracks
+* :func:`overlay_pileup` and :mod:`colliderml.overlay` — overlay pile-up
+  sub-events from the public pool on hard-scatter events, at truth level
 * :mod:`colliderml.simulate` — run the pipeline locally (via Docker)
   or remotely (via the SaaS backend)
 * :mod:`colliderml.remote` — direct client for the SaaS backend
@@ -46,10 +48,12 @@ from . import physics
 from . import polars
 from . import utils
 from . import linked
+from . import overlay
 
 # Top-level convenience function — canonical one-liner for dataset access.
 from colliderml._load import DEFAULT_OBJECT_TABLES, load
 from colliderml.linked import Event, events
+from colliderml.overlay import overlay_pileup, sample_overlay_map
 
 #: Names the top-level package exposes. ``simulate``, ``balance``,
 #: ``tasks`` and ``remote`` are resolved lazily via ``__getattr__`` below
@@ -64,6 +68,9 @@ __all__ = [
     "load",
     "Event",
     "events",
+    "overlay",
+    "overlay_pileup",
+    "sample_overlay_map",
     "DEFAULT_OBJECT_TABLES",
     "simulate",
     "balance",

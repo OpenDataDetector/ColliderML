@@ -39,6 +39,7 @@ const config = defineConfig({
             { text: 'Loading', link: '/library/loading' },
             { text: 'Exploding', link: '/library/exploding' },
             { text: 'Linking', link: '/library/linking' },
+            { text: 'Pile-up overlay', link: '/library/overlay' },
             { text: 'Physics utilities', link: '/library/physics' },
             { text: 'Simulate', link: '/library/simulate' },
             { text: 'Remote (SaaS)', link: '/library/remote' },

@@ -56,6 +56,7 @@ run). See [What comes out](/guide/simulation#what-comes-out).
 | Loading | One-line `colliderml.load()` and config-driven `load_tables` |
 | Exploding | Event-table → flat tables (`explode_*`) |
 | Linking | Follow particle, hit, cell and track links (`colliderml.Event`, `colliderml.linked`) |
+| Pile-up overlay | Overlay pile-up sub-events from the pool on hard-scatter events (`overlay_pileup`) |
 | Physics utilities | Pileup subsampling, decay traversal labels, calibration |
 | Simulate | Full simulation pipeline, local or remote |
 | Remote (SaaS) | HTTP client for the ColliderML backend |
