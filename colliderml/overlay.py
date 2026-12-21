@@ -61,22 +61,37 @@ RECOMMENDED_MAX_REUSE = 10
 
 _SUBEVENT_DTYPE = pl.UInt16
 
+#: Fraction of the bound ``pool size * max_reuse / mu`` that the sampler
+#: reaches in practice (measured at mu=200, max_reuse=10; see the docs page).
+_PRACTICAL_FRACTION = 0.97
+
+_CELL_KEYS = ("detector", "x", "y", "z")
+_CELL_COLUMNS = _CELL_KEYS + ("total_energy",) + _CONTRIB_COLS
+
 
 # ---------------------------------------------------------------------------
 # Sampling: the overlay map
 # ---------------------------------------------------------------------------
 
 
-def _draw(rng: np.random.Generator, usage: np.ndarray, n: int, max_reuse: int) -> np.ndarray:
-    """``n`` distinct pool positions with ``usage < max_reuse``, uniformly at random."""
+def _draw(rng: np.random.Generator, usage: np.ndarray, n: int, max_reuse: int, free_fraction: float) -> np.ndarray:
+    """``n`` distinct pool positions, each drawn in proportion to its remaining uses.
+
+    A position with ``usage == max_reuse`` is never drawn. Weighting by the
+    remaining uses (``max_reuse - usage``) is the same as drawing use slots
+    without replacement, so the pool is used up evenly and the sampling
+    works up to a few percent below the bound ``pool size * max_reuse``.
+    ``free_fraction`` is the fraction of all use slots still free.
+    """
     size = usage.shape[0]
     chosen = np.empty(0, dtype=np.int64)
-    for _ in range(4):
+    for _ in range(6):
         need = n - chosen.shape[0]
         if need == 0:
             return chosen
-        cand = rng.integers(0, size, size=2 * need + 8)
-        cand = cand[usage[cand] < max_reuse]
+        k = int(1.5 * need / max(free_fraction, 0.02)) + 16
+        cand = rng.integers(0, size, size=k)
+        cand = cand[rng.random(k) * max_reuse < max_reuse - usage[cand]]
         _, first = np.unique(cand, return_index=True)
         cand = cand[np.sort(first)]
         cand = cand[~np.isin(cand, chosen)]
@@ -88,9 +103,12 @@ def _draw(rng: np.random.Generator, usage: np.ndarray, n: int, max_reuse: int) -
             raise ValueError(
                 f"Pile-up pool too small: an event needs {n} different sub-events, but only "
                 f"{free.shape[0] + chosen.shape[0]} pool events have been used fewer than "
-                f"max_reuse={max_reuse} times. Use a larger pool, fewer events or a larger max_reuse."
+                f"max_reuse={max_reuse} times. In practice a pool supports about "
+                f"{_PRACTICAL_FRACTION:.0%} of pool size * max_reuse / mu events. "
+                "Use a larger pool, fewer events or a larger max_reuse."
             )
-        chosen = np.concatenate([chosen, rng.choice(free, size=need, replace=False)])
+        weight = (max_reuse - usage[free]).astype(np.float64)
+        chosen = np.concatenate([chosen, rng.choice(free, size=need, replace=False, p=weight / weight.sum())])
     return chosen
 
 
@@ -106,12 +124,20 @@ def sample_overlay_map(
     For each hard-scatter event the number of pile-up sub-events is drawn
     from a Poisson distribution with mean ``mu``. The sub-events of one event
     are all different, and no pool sub-event is used more than ``max_reuse``
-    times over the whole call. The pool therefore needs about
-    ``len(event_ids) * mu / max_reuse`` events, and at least as many events
-    as the largest draw.
+    times over the whole call. Sub-events are drawn in proportion to their
+    remaining uses, so the pool is used up evenly. The bound is
+    ``len(event_ids) <= pool size * max_reuse / mu``; because the event
+    sizes fluctuate and the sub-events of one event must differ, about 97%
+    of the bound is reached in practice (see the docs page for the measured
+    numbers). The pool also needs at least as many events as the largest
+    draw.
+
+    The cap holds within one call. To produce a dataset in several calls
+    from the same pool, draw one map here and pass slices of it as
+    ``overlay_map``, or give each call its own part of the pool.
 
     Args:
-        event_ids: ``event_id`` of the hard-scatter events.
+        event_ids: ``event_id`` of the hard-scatter events (unique).
         pool_event_ids: ``event_id`` of the pool sub-events (unique).
         mu: Mean number of pile-up sub-events per event.
         max_reuse: Largest number of times one pool sub-event is used.
@@ -124,7 +150,8 @@ def sample_overlay_map(
         sub-event order: the first one becomes sub-event 1).
 
     Raises:
-        ValueError: If the pool is too small for the request.
+        ValueError: If the pool is too small for the request, or if
+            ``event_ids`` or ``pool_event_ids`` has duplicates.
     """
     if mu < 0:
         raise ValueError("mu must not be negative.")
@@ -134,6 +161,8 @@ def sample_overlay_map(
     pool = np.asarray(list(pool_event_ids), dtype=np.int64)
     if np.unique(pool).shape[0] != pool.shape[0]:
         raise ValueError("pool_event_ids must be unique.")
+    if np.unique(events).shape[0] != events.shape[0]:
+        raise ValueError(_DUPLICATE_HS)
     rng = np.random.default_rng(seed)
     counts = rng.poisson(mu, size=events.shape[0]).astype(np.int64)
     total = int(counts.sum())
@@ -143,14 +172,18 @@ def sample_overlay_map(
         raise ValueError(
             f"Pile-up pool too small: {events.shape[0]} events at mu={mu:g} need {total} "
             f"sub-events, with up to {largest} different ones in one event. With max_reuse="
-            f"{max_reuse} that takes at least {need} pool events (about n_events * mu / "
-            f"max_reuse); the pool has {pool.shape[0]}."
+            f"{max_reuse} that takes at least {need} pool events (n_events * mu / max_reuse); "
+            f"the pool has {pool.shape[0]}. In practice a pool supports about "
+            f"{_PRACTICAL_FRACTION:.0%} of pool size * max_reuse / mu events."
         )
     usage = np.zeros(pool.shape[0], dtype=np.int32)
+    slots = max(pool.shape[0] * max_reuse, 1)
+    used = 0
     picks: List[np.ndarray] = []
     for n in counts:
-        chosen = _draw(rng, usage, int(n), max_reuse)
+        chosen = _draw(rng, usage, int(n), max_reuse, 1.0 - used / slots)
         usage[chosen] += 1
+        used += int(n)
         picks.append(pool[chosen])
     return pl.DataFrame(
         {
@@ -170,18 +203,80 @@ def _event_ids(table: PolarsTable) -> List[int]:
     return _as_lazy(table).select("event_id").collect().get_column("event_id").to_list()
 
 
-def _take(table: PolarsTable, ids: Sequence[int]) -> pl.DataFrame:
-    """The rows of an event table for the given event ids, in memory."""
+_DUPLICATE_HS = (
+    "The hard-scatter events have duplicate event_id values (for example two channels "
+    "concatenated). Overlay one channel at a time, or make the event ids unique first."
+)
+
+
+def _take(table: PolarsTable, ids: Sequence[int], unique: Optional[str] = None) -> pl.DataFrame:
+    """The rows of an event table for the given event ids, in memory.
+
+    With ``unique`` (an error message), more than one row for an event id
+    raises :class:`ValueError`.
+    """
     dtype = _schema(table)["event_id"]
     wanted = pl.Series("event_id", list(ids), dtype=dtype).unique()
-    return _as_lazy(table).join(wanted.to_frame().lazy(), on="event_id", how="semi").collect()
+    out = _as_lazy(table).join(wanted.to_frame().lazy(), on="event_id", how="semi").collect()
+    if unique is not None and out.get_column("event_id").n_unique() != out.height:
+        raise ValueError(unique)
+    return out
 
 
-def _id_span(particles: pl.DataFrame) -> pl.DataFrame:
-    """Per event: 1 + the largest id used in ``particle_id`` or ``parent_id``."""
-    cols = [c for c in ("particle_id", "parent_id") if c in particles.columns]
-    span = pl.max_horizontal([pl.col(c).list.max().cast(pl.Int64) for c in cols]).fill_null(-1) + 1
-    return particles.select("event_id", pl.max_horizontal(span, pl.lit(0)).cast(pl.Int64).alias("_span"))
+def _check_schema(name: str, table: PolarsTable, label: str) -> None:
+    """Raise if a table does not have the Release 1 columns that the overlay relies on."""
+    schema = _schema(table)
+    lists = [c for c, dt in schema.items() if c != "event_id" and isinstance(dt, pl.List)]
+    if name in ("particles", "tracker_hits"):
+        if "particle_id" not in lists:
+            hint = (
+                " It has 'particle_ids' (several particles per hit, as in Release 2), which the overlay does not shift."
+                if "particle_ids" in lists
+                else ""
+            )
+            raise ValueError(
+                f"{label}[{name!r}] has no 'particle_id' list column; the overlay supports the Release 1 schema.{hint}"
+            )
+        nested = [c for c in lists if isinstance(schema[c].inner, pl.List)]
+        if nested:
+            raise ValueError(
+                f"{label}[{name!r}] has list-per-object columns {nested}; the overlay supports the Release 1 "
+                "schema, where every column has one value per object."
+            )
+    elif name == "calo_hits":
+        missing = [c for c in _CELL_KEYS + ("contrib_particle_ids",) if c not in lists]
+        unknown = [c for c in lists if c not in _CELL_COLUMNS]
+        if missing or unknown:
+            raise ValueError(
+                f"{label}['calo_hits'] does not have the Release 1 columns: missing {missing}, unknown per-cell "
+                f"columns {unknown}. Cells are merged on {list(_CELL_KEYS)}; the overlay does not know how to "
+                "combine other per-cell columns. Drop them first."
+            )
+
+
+def _id_span(table: pl.DataFrame) -> pl.DataFrame:
+    """Per event: 1 + the largest particle id that the table uses.
+
+    Looks at ``particle_id``, ``parent_id`` and ``contrib_particle_ids``, so
+    an id that hits or cells refer to without a row in ``particles`` is
+    covered too.
+    """
+    exprs = [pl.col(c).list.max().cast(pl.Int64) for c in ("particle_id", "parent_id") if c in table.columns]
+    if "contrib_particle_ids" in table.columns:
+        exprs.append(
+            pl.col("contrib_particle_ids").list.eval(pl.element().list.max()).list.max().cast(pl.Int64)
+        )
+    if not exprs:
+        return pl.DataFrame(schema={"event_id": pl.Int64, "_span": pl.Int64})
+    span = pl.max_horizontal(exprs + [pl.lit(-1, dtype=pl.Int64)]).fill_null(-1) + 1
+    return table.select(pl.col("event_id").cast(pl.Int64), span.cast(pl.Int64).alias("_span"))
+
+
+def _spans(tables: Sequence[pl.DataFrame], ids: Sequence[int]) -> pl.DataFrame:
+    """Per event id: the largest ``_id_span`` over the tables (0 if the event is in none)."""
+    base = pl.DataFrame({"event_id": pl.Series(list(ids), dtype=pl.Int64).unique()})
+    parts = [base.with_columns(pl.lit(0, dtype=pl.Int64).alias("_span"))] + [_id_span(t) for t in tables]
+    return pl.concat(parts).group_by("event_id").agg(pl.col("_span").max())
 
 
 def _stack(hs: pl.DataFrame, pool: pl.DataFrame, plan: pl.DataFrame, out_ids: pl.DataFrame) -> pl.DataFrame:
@@ -244,22 +339,26 @@ def _to_events(flat: pl.DataFrame, cols: Sequence[str]) -> pl.DataFrame:
 
 
 def _merge_cells(flat: pl.DataFrame, cols: Sequence[str]) -> pl.DataFrame:
-    """Merge calorimeter cells that are the same cell in several sub-events."""
+    """Merge calorimeter cells that are the same cell in several sub-events.
+
+    Cells are the same if ``detector, x, y, z`` are equal. A null or NaN
+    position equals another null or NaN in the same place.
+    """
     contrib = [c for c in _CONTRIB_COLS if c in cols]
     summed = [c for c in ("total_energy",) if c in cols]
     keys = ["_out"] + [c for c in cols if c not in contrib and c not in summed]
-    cells = (
-        flat.group_by(keys, maintain_order=True)
-        .agg([pl.col("event_id").first()] + [pl.col(c).sum() for c in summed])
-        .with_row_index("_cell")
+    # _cell: row number of the first row of the cell, so cells keep first-seen order.
+    flat = flat.with_row_index("_cell").with_columns(pl.col("_cell").min().over(keys))
+    cells = flat.group_by("_cell", maintain_order=True).agg(
+        [pl.col("event_id").first()] + [pl.col(k).first() for k in keys] + [pl.col(c).sum() for c in summed]
     )
     if contrib:
-        rows = flat.select(keys + contrib + ["_offset"]).filter(pl.col(contrib[0]).list.len() > 0).explode(contrib)
+        rows = flat.select(["_cell", "_offset"] + contrib).filter(pl.col(contrib[0]).list.len() > 0).explode(contrib)
         if "contrib_particle_ids" in contrib:
             dt = rows.schema["contrib_particle_ids"]
             rows = rows.with_columns(pl.col("contrib_particle_ids") + pl.col("_offset").cast(dt))
-        lists = rows.group_by(keys, maintain_order=True).agg([pl.col(c) for c in contrib])
-        cells = cells.join(lists, on=keys, how="left").sort("_cell")
+        lists = rows.group_by("_cell", maintain_order=True).agg([pl.col(c) for c in contrib])
+        cells = cells.join(lists, on="_cell", how="left").sort("_cell")
         empty = [
             pl.col(c).fill_null(pl.Series([[]], dtype=cells.schema[c]).first()) for c in contrib
         ]
@@ -286,8 +385,14 @@ def _overlay_batch(
     )
     pool_ids = plan.get_column("_pool_id").unique().to_list()
 
-    hs_particles = _take(hard_scatter["particles"], ids)
-    pool_particles = _take(pileup_pool["particles"], pool_ids)
+    # All tables are read (not only those in ``tables``): the id offsets must also
+    # clear ids that hits or cells use without a row in ``particles``.
+    present = [t for t in OVERLAY_TABLES if t in hard_scatter and t in pileup_pool]
+    hs_tables = {t: _take(hard_scatter[t], ids, unique=_DUPLICATE_HS) for t in present}
+    pool_tables = {
+        t: _take(pileup_pool[t], pool_ids, unique="The pile-up pool has duplicate event_id values.") for t in present
+    }
+    hs_particles, pool_particles = hs_tables["particles"], pool_tables["particles"]
     lost = set(ids) - set(hs_particles.get_column("event_id").to_list())
     if lost:
         raise KeyError(f"Hard-scatter events not found in 'particles': {sorted(lost)[:5]}")
@@ -296,8 +401,8 @@ def _overlay_batch(
         raise KeyError(f"Pile-up pool events not found in 'particles': {sorted(lost)[:5]}")
 
     # Offsets: sub-event k starts after the ids of the hard scatter and of sub-events 1..k-1.
-    hs_span = _id_span(hs_particles).with_columns(pl.col("event_id").cast(pl.Int64)).rename({"_span": "_hs_span"})
-    pool_span = _id_span(pool_particles).select(pl.col("event_id").cast(pl.Int64).alias("_pool_id"), "_span")
+    hs_span = _spans(list(hs_tables.values()), ids).rename({"_span": "_hs_span"})
+    pool_span = _spans(list(pool_tables.values()), pool_ids).rename({"event_id": "_pool_id"})
     plan = (
         plan.join(pool_span, on="_pool_id", how="left")
         .join(hs_span, on="event_id", how="left")
@@ -312,10 +417,7 @@ def _overlay_batch(
 
     out: Dict[str, pl.DataFrame] = {}
     for name in tables:
-        if name == "particles":
-            hs, pool = hs_particles, pool_particles
-        else:
-            hs, pool = _take(hard_scatter[name], ids), _take(pileup_pool[name], pool_ids)
+        hs, pool = hs_tables[name], pool_tables[name]
         cols = _list_cols(hs)
         flat = _stack(hs, pool, plan, out_ids)
         if name == "calo_hits":
@@ -353,7 +455,8 @@ def iter_overlay_pileup(
 
     Each item is a dict of tables for ``batch_size`` combined events. The
     overlay map is drawn (and the pool size checked) before the first batch
-    is built. Arguments are those of :func:`overlay_pileup`.
+    is built, so the reuse cap holds over all batches of one iterator.
+    Arguments are those of :func:`overlay_pileup`.
     """
     for src, label in ((hard_scatter, "hard_scatter"), (pileup_pool, "pileup_pool")):
         if "particles" not in src:
@@ -367,6 +470,22 @@ def iter_overlay_pileup(
         if bad:
             raise KeyError(f"Tables {bad} cannot be overlaid; choose from {list(OVERLAY_TABLES)} present in both inputs.")
         tables = list(tables)
+    for src, label in ((hard_scatter, "hard_scatter"), (pileup_pool, "pileup_pool")):
+        for name in ["particles"] + [t for t in tables if t != "particles"]:
+            _check_schema(name, src[name], label)
+    if max_reuse < 1:
+        raise ValueError("max_reuse must be at least 1.")
+    if overlay_map is not None:
+        lacking = [c for c in ("event_id", "pileup_event_ids") if c not in overlay_map.columns]
+        if lacking:
+            raise ValueError(f"overlay_map lacks the columns {lacking}.")
+        used = overlay_map.get_column("pileup_event_ids").explode().drop_nulls()
+        most = int(used.value_counts().get_column("count").max()) if used.len() else 0
+        if most > max_reuse:
+            raise ValueError(
+                f"overlay_map uses a pool sub-event {most} times, more than max_reuse={max_reuse}. "
+                "Pass the max_reuse that the map was drawn with, or draw a new map."
+            )
     if overlay_map is None:
         overlay_map = sample_overlay_map(
             _event_ids(hard_scatter["particles"]),
@@ -397,13 +516,19 @@ def overlay_pileup(
     ``max_reuse`` times over the whole call. The recommended working point
     for Release 1 is ``mu=200, max_reuse=10``.
 
+    The cap holds within one call (or one iterator). Separate calls on the
+    same pool do not know about each other: share one overlay map from
+    :func:`sample_overlay_map` between them (pass slices of it as
+    ``overlay_map``), or give each call its own part of the pool.
+
     The result has the schema of the input tables:
 
     * ``particles`` and ``tracker_hits``: concatenated, hard scatter first,
       with a new ``subevent`` column (0 = hard scatter, 1..N = pile-up).
       ``vertex_primary`` is ``subevent + 1``, as in the released full
       pile-up files.
-    * ``calo_hits``: cells with the same ``detector, x, y, z`` are merged.
+    * ``calo_hits``: cells with the same ``detector, x, y, z`` are merged
+      (a null or NaN position equals another null or NaN).
       ``total_energy`` is summed, the contribution lists are concatenated.
     * ``overlay_map``: per event, the pool ``event_id`` of each sub-event
       (``pileup_event_ids``) and the offset added to its particle ids
@@ -414,6 +539,8 @@ def overlay_pileup(
     gets ``particle_id + particle_id_offsets[k-1]`` in ``particles``,
     ``tracker_hits`` and ``calo_hits.contrib_particle_ids``, and the same
     for ``parent_id`` (``-1`` stays ``-1``). Hard-scatter ids do not change.
+    The offsets clear every id of the earlier sub-events, including ids that
+    hits, cells or ``parent_id`` use without a row in ``particles``.
     :class:`colliderml.Event` and :mod:`colliderml.linked` work on the result.
 
     Limitations:
@@ -435,7 +562,8 @@ def overlay_pileup(
 
     Args:
         hard_scatter: Tables of the hard-scatter events, as returned by
-            :func:`colliderml.load` (``particles`` is required).
+            :func:`colliderml.load` (``particles`` is required), with the
+            Release 1 columns and unique ``event_id``: one channel at a time.
         pileup_pool: Tables of the pool, one row per sub-event, with unique
             ``event_id`` (``particles`` is required). Lazy frames are read
             once per batch.
@@ -444,7 +572,9 @@ def overlay_pileup(
         seed: Seed of the random generator.
         overlay_map: A map from :func:`sample_overlay_map` or from an earlier
             call (columns ``event_id``, ``pileup_event_ids``). If given,
-            ``mu``, ``max_reuse`` and ``seed`` are not used.
+            ``mu`` and ``seed`` are not used, and the map is checked against
+            ``max_reuse``: a map that uses a pool sub-event more often raises
+            :class:`ValueError`.
         batch_size: Events built at a time. A PU200 event holds about 200
             sub-events in memory while it is built.
         tables: Tables to combine. Defaults to those of ``particles``,
@@ -454,8 +584,10 @@ def overlay_pileup(
         Dict of Polars DataFrames: the combined tables and ``overlay_map``.
 
     Raises:
-        ValueError: If the pool is too small: it needs about
-            ``n_events * mu / max_reuse`` sub-events.
+        ValueError: If the pool is too small (it supports about 97% of
+            ``pool size * max_reuse / mu`` events), if an ``event_id`` occurs
+            twice in the hard scatter or the pool, if a table does not have
+            the Release 1 columns, or if ``overlay_map`` exceeds ``max_reuse``.
     """
     batches = list(
         iter_overlay_pileup(

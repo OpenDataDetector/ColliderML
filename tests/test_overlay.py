@@ -238,6 +238,95 @@ def test_mu_zero_returns_the_hard_scatter(hard_scatter, pool) -> None:
     assert out["calo_hits"].equals(hard_scatter["calo_hits"])
 
 
+def test_capacity_close_to_the_bound() -> None:
+    # bound: 10000 * 10 / 200 = 500 events; 97% of it must work
+    for seed in range(3):
+        m = sample_overlay_map(range(485), range(10_000), mu=200, max_reuse=10, seed=seed)
+        used = m.explode("pileup_event_ids")["pileup_event_ids"]
+        assert used.value_counts()["count"].max() <= 10
+        assert (m["pileup_event_ids"].list.n_unique() == m["n_pileup"]).all()
+
+
+def test_duplicate_hard_scatter_event_id_raises(hard_scatter, pool) -> None:
+    two = {k: pl.concat([v, v]) for k, v in hard_scatter.items()}  # e.g. two channels concatenated
+    with pytest.raises(ValueError, match="one channel at a time"):
+        overlay_pileup(two, pool, mu=2, seed=0)
+    with pytest.raises(ValueError, match="one channel at a time"):
+        overlay_pileup(two, pool, overlay_map=pl.DataFrame({"event_id": [100], "pileup_event_ids": [[0]]}))
+    with pytest.raises(ValueError, match="one channel at a time"):
+        sample_overlay_map([1, 1], range(10), mu=1)
+    # the same event twice in a map is allowed: two outputs from one hard-scatter event
+    out = overlay_pileup(hard_scatter, pool, overlay_map=pl.DataFrame({"event_id": [100, 100], "pileup_event_ids": [[0], [1]]}))
+    assert out["particles"]["particle_id"].list.len().to_list() == [6, 6]
+
+
+def test_offsets_clear_ids_without_a_particle_row(hard_scatter, pool) -> None:
+    # pool hits and cells of particle 9, which has no row in particles (ids 1..3, parent 7)
+    p2 = dict(pool)
+    p2["tracker_hits"] = pool["tracker_hits"].with_columns(pl.lit([2, 9]).cast(pl.List(pl.UInt64)).alias("particle_id"))
+    omap = pl.DataFrame({"event_id": [100], "pileup_event_ids": [[0, 1]]})
+    out = overlay_pileup(hard_scatter, p2, overlay_map=omap)
+    assert out["overlay_map"]["particle_id_offsets"].to_list() == [[8, 18]]
+    particles, hits = out["particles"].row(0, named=True), out["tracker_hits"].row(0, named=True)
+    sub_of = dict(zip(particles["particle_id"], particles["subevent"]))
+    assert hits["particle_id"] == [2, 3, 10, 17, 20, 27]
+    # every hit points to a particle of its own sub-event, or to none
+    assert [sub_of.get(i) for i in hits["particle_id"]] == [0, 0, 1, None, 2, None]
+    p3 = dict(pool)
+    p3["calo_hits"] = pool["calo_hits"].with_columns(
+        pl.lit([[2, 30], [3]]).cast(pl.List(pl.List(pl.UInt64))).alias("contrib_particle_ids")
+    )
+    out = overlay_pileup(hard_scatter, p3, overlay_map=omap)
+    assert out["overlay_map"]["particle_id_offsets"].to_list() == [[8, 39]]
+
+
+def test_other_schemas_raise(hard_scatter, pool) -> None:
+    def release2_hits(frames):
+        out = dict(frames)
+        out["tracker_hits"] = frames["tracker_hits"].with_columns(
+            pl.col("particle_id").list.eval(pl.concat_list(pl.element())).alias("particle_ids")
+        ).drop("particle_id")
+        return out
+
+    with pytest.raises(ValueError, match="particle_ids"):
+        overlay_pileup(release2_hits(hard_scatter), release2_hits(pool), mu=1, seed=0)
+    with_time = lambda f: {**f, "calo_hits": f["calo_hits"].with_columns(pl.col("x").alias("time"))}  # noqa: E731
+    with pytest.raises(ValueError, match="unknown per-cell columns \\['time'\\]"):
+        overlay_pileup(with_time(hard_scatter), with_time(pool), mu=1, seed=0)
+    # a table that is not overlaid is not checked
+    out = overlay_pileup(with_time(hard_scatter), with_time(pool), mu=1, seed=0, tables=["particles"])
+    assert set(out) == {"particles", "overlay_map"}
+
+
+def test_null_and_nan_cell_positions_merge(hard_scatter, pool) -> None:
+    omap = pl.DataFrame({"event_id": [100], "pileup_event_ids": [[0]]})
+    for value in (None, float("nan")):
+        y = pl.lit([value, 5.0]).cast(pl.List(pl.Float32)).alias("y")
+        hs = {**hard_scatter, "calo_hits": hard_scatter["calo_hits"].with_columns(y)}
+        pu = {**pool, "calo_hits": pool["calo_hits"].with_columns(y)}
+        row = overlay_pileup(hs, pu, overlay_map=omap)["calo_hits"].row(0, named=True)
+        assert row["x"] == [1.0, 1100.0, 1000.0]
+        assert row["total_energy"] == [6.0, 0.5, 0.5]
+        assert row["contrib_particle_ids"] == [[2, 3, 10, 11], [3], [11]]
+        assert row["contrib_energies"] == [[1.0, 2.0, 1.0, 2.0], [0.5], [0.5]]
+
+
+def test_overlay_map_checked_against_max_reuse(hard_scatter, pool) -> None:
+    omap = pl.DataFrame({"event_id": [100, 101, 102], "pileup_event_ids": [[0, 1], [0], [0]]})
+    with pytest.raises(ValueError, match="more than max_reuse=2"):
+        overlay_pileup(hard_scatter, pool, overlay_map=omap, max_reuse=2)
+    assert overlay_pileup(hard_scatter, pool, overlay_map=omap, max_reuse=3)["particles"].height == 3
+    with pytest.raises(ValueError, match="lacks the columns"):
+        overlay_pileup(hard_scatter, pool, overlay_map=omap.drop("pileup_event_ids"))
+
+
+def test_hard_scatter_hits_keep_their_positions(hard_scatter, pool) -> None:
+    out = overlay_pileup(hard_scatter, pool, mu=5, seed=2)
+    for before, after in zip(hard_scatter["tracker_hits"].iter_rows(named=True), out["tracker_hits"].iter_rows(named=True)):
+        n = len(before["x"])
+        assert after["x"][:n] == before["x"] and after["particle_id"][:n] == before["particle_id"]
+
+
 def test_top_level_exports() -> None:
     assert colliderml.overlay_pileup is overlay.overlay_pileup
     assert colliderml.sample_overlay_map is overlay.sample_overlay_map

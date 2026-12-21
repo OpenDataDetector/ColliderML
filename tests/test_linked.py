@@ -135,6 +135,8 @@ def test_empty_event_and_missing_table(frames) -> None:
     partial = Event({"particles": frames["particles"]}, 7)
     with pytest.raises(KeyError, match="tracker_hits"):
         partial.particles[0].hits()
+    with pytest.raises(KeyError, match="event_id 999 is not in any"):
+        Event(frames, 999)
 
 
 def test_events_iterator_and_lazy_input(frames) -> None:
@@ -197,6 +199,14 @@ def test_join_particles(frames) -> None:
         .sort("particle_pdg_id")
     )
     assert energy.rows() == [(-211, 7.0), (211, 1.0)]
+
+
+def test_join_particles_twice_raises(frames) -> None:
+    hits = linked.join_particles(linked.flatten(frames["tracker_hits"]), frames["particles"], columns=["pdg_id"])
+    with pytest.raises(ValueError, match="already has the columns"):
+        linked.join_particles(hits, frames["particles"], columns=["pdg_id"])
+    again = linked.join_particles(hits, frames["particles"], columns=["pdg_id"], prefix="p2_")
+    assert again["p2_pdg_id"].to_list() == again["particle_pdg_id"].to_list()
 
 
 def test_join_parents(frames) -> None:

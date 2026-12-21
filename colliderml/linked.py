@@ -234,11 +234,22 @@ def join_particles(
     Returns:
         ``table`` with the prefixed particle columns added. Rows whose id
         has no particle in the same event get nulls.
+
+    Raises:
+        ValueError: If ``table`` already has one of the columns to add (for
+            example on a second call). Pass another ``prefix``.
     """
     p = _flat(particles, "particle_index")
     p_names = p.collect_schema().names()
     if columns is None:
         columns = [c for c in p_names if c not in ("event_id", "particle_id", "particle_index")]
+    added = [f"{prefix}{c}" for c in columns]
+    clash = [c for c in added if c in _schema(table).names()]
+    if clash:
+        raise ValueError(
+            f"The table already has the columns {clash[:5]} that join_particles would add "
+            f"(was it joined before?). Pass another prefix than {prefix!r}, or drop them first."
+        )
     pid_dtype = p.collect_schema()["particle_id"]
     right = p.select(
         ["event_id", pl.col("particle_id").alias("__key")]
@@ -434,6 +445,11 @@ class Event:
             link into a missing table raises :class:`KeyError`.
         event_id: The event to take.
 
+    Raises:
+        KeyError: If none of the tables has a row for ``event_id``. An event
+            that is in at least one table is fine: the tables it is missing
+            from (no objects of that kind) give empty lists.
+
     Attributes:
         event_id: The event id.
         tables: Flat Polars DataFrame per table (one row per object, with
@@ -443,11 +459,15 @@ class Event:
     def __init__(self, frames: Mapping[str, PolarsTable], event_id: int) -> None:
         self.event_id = int(event_id)
         self.tables: Dict[str, pl.DataFrame] = {}
+        found = False
         for name, frame in frames.items():
             if name not in INDEX_NAMES:
                 continue
-            one = _as_lazy(frame).filter(pl.col("event_id") == self.event_id)
-            self.tables[name] = _as_lazy(flatten(one, INDEX_NAMES[name])).collect()
+            one = _as_lazy(frame).filter(pl.col("event_id") == self.event_id).collect()
+            found = found or one.height > 0
+            self.tables[name] = flatten(one, INDEX_NAMES[name])
+        if self.tables and not found:
+            raise KeyError(f"event_id {self.event_id} is not in any of the tables {list(self.tables)}.")
         self._columns: Dict[Tuple[str, str], list] = {}
         self._objects: Dict[str, list] = {}
         self._indices: Dict[str, dict] = {}

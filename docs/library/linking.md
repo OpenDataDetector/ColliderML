@@ -54,6 +54,10 @@ A link can point to nothing. The method then returns `None`:
   `parent_id` from the generator record that is not in `particles`.
 - A track without a majority particle (`majority_particle_id = 2**64 - 1`).
 
+`colliderml.Event(frames, event_id)` raises a `KeyError` if no table has that
+`event_id`. An event that is missing from some tables only (no objects of
+that kind) gives empty lists there.
+
 `Event` filters the frames for one event and builds Python lookups on first
 use, so it suits exploring a few events. For a whole dataset, use the joins
 below.
@@ -96,7 +100,9 @@ with_parents = linked.join_parents(frames["particles"])
 | `join_particles(table, particles, on=...)` | same as `table` | adds `particle_<column>` |
 | `join_parents(particles)` | one per particle | adds `parent_<column>` |
 
-All joins are left joins: a link to nothing gives nulls. The helpers take
+All joins are left joins: a link to nothing gives nulls. `join_particles`
+raises a `ValueError` if the table already has the columns it would add (a
+second call); pass another `prefix` then. The helpers take
 either event tables or their `flatten` output, and the index of `flatten` on
 `tracker_hits` (`hit_index`) is the number that `hit_ids` holds.
 
