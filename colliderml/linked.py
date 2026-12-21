@@ -87,6 +87,14 @@ def _like(result: pl.LazyFrame, *inputs: PolarsTable) -> PolarsTable:
     return result.collect()
 
 
+def _left_join(left: pl.LazyFrame, right: pl.LazyFrame, on: List[str]) -> pl.LazyFrame:
+    """Left join that keeps the row order of ``left`` on every Polars version."""
+    try:
+        return left.join(right, on=on, how="left", maintain_order="left")
+    except TypeError:  # Polars before 1.21 has no maintain_order and keeps the left order
+        return left.join(right, on=on, how="left")
+
+
 def flatten(table: PolarsTable, index_name: Optional[str] = None) -> PolarsTable:
     """Explode an event table into one row per object, staying in Polars.
 
@@ -159,7 +167,7 @@ def track_hits(
     h = _flat(tracker_hits, "hit_index")
     if columns is not None:
         h = h.select(["event_id", "hit_index"] + [c for c in columns if c not in ("event_id", "hit_index")])
-    out = pairs.join(h, on=["event_id", "hit_index"], how="left")
+    out = _left_join(pairs, h, ["event_id", "hit_index"])
     return _like(out, tracks, tracker_hits)
 
 
@@ -237,7 +245,7 @@ def join_particles(
         + [pl.col(c).alias(f"{prefix}{c}") for c in columns]
     )
     left = _as_lazy(table).with_columns(pl.col(on).cast(pid_dtype, strict=False).alias("__key"))
-    out = left.join(right, on=["event_id", "__key"], how="left").drop("__key")
+    out = _left_join(left, right, ["event_id", "__key"]).drop("__key")
     return _like(out, table, particles)
 
 

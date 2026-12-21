@@ -22,9 +22,16 @@ events["overlay_map"]    # pool events used for each event
 
 The recommended working point for Release 1 is `mu=200, max_reuse=10`:
 on average 200 pile-up sub-events per event, and each pool sub-event used at
-most 10 times in the dataset you produce. The pool then needs about
-`n_events * mu / max_reuse` sub-events, so 20 per event at the working point.
-A pool that is too small raises a `ValueError` before any event is built.
+most 10 times across the dataset you produce. A pool then supports
+
+```text
+n_events = pool size x max_reuse / mu = pool size x 10 / 200
+```
+
+events. For example, the 10 million sub-events of the public pool
+`pileup_only_pu0` (December 2026) give 500,000 events, and the 1,000
+sub-events loaded above give 50. A pool that is too small raises a
+`ValueError` before any event is built.
 
 ## What the combined events contain
 
