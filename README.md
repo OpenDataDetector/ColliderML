@@ -96,6 +96,20 @@ Reference baselines (scikit-learn for BDT/IsoForest) ship with the `[tasks]` ext
 
 ## Using the library
 
+Follow the links between particles, tracker hits, calorimeter cells and tracks:
+
+```python
+import colliderml
+
+frames = colliderml.load("ttbar_pu0", max_events=10)
+event = colliderml.Event(frames, event_id=0)
+track = event.tracks[0]
+particle = track.particle()          # majority particle
+print(particle.pdg_id, len(track.hits()), len(particle.hits()), particle.parent())
+```
+
+`colliderml.linked` has the same links as Polars joins for whole datasets (`track_hits`, `calo_contributions`, `join_particles`, `join_parents`); see [Linking](https://opendatadetector.github.io/ColliderML/library/linking).
+
 The notebook [notebooks/colliderml_loader_exploration.ipynb](notebooks/colliderml_loader_exploration.ipynb) shows the data-loading and analysis helpers: `load_tables`, exploding event tables, pileup subsampling, calibration, and plotting.
 
 Full docs: <https://opendatadetector.github.io/ColliderML>

@@ -6,9 +6,21 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-21
+
 ### Added
 - [docs] Data Structure guide page: every column of the Release 1 tables and of the Release 2 pilot v22 tables, with Arrow type, unit and the checks made on the files; how the tables join; events with no objects; Release 1 to Release 2 changes.
 - [library] `colliderml.core.schema`: column names and Arrow types per dataset (`release-1`, `v22-pu0`, `v22-pu200`) and table, from `colliderml/core/schemas.json`, which `scripts/make_schema_json.py` writes from the parquet footers. `missing_columns()` lists the columns a frame lacks.
+- [library] Linked access, `colliderml.Event` and `colliderml.linked`: follow the links between particles, tracker hits, calorimeter cells and tracks. `Event` gives one event as objects (`track.particle()`, `track.hits()`, `particle.hits()`, `particle.calo_contributions()`, `particle.parent()`, `particle.children()`, `hit.particle()`); the join helpers (`flatten`, `track_hits`, `calo_contributions`, `join_particles`, `join_parents`) do the same for whole datasets and return Polars frames. Limitation: `Event` builds Python lookups per event, so it suits looking at a few events; use the joins for whole datasets. `Event` raises `KeyError` for an `event_id` that is in none of the tables, and `join_particles` raises `ValueError` if the table already has the columns it would add. Docs page `library/linking`.
+- [library] Pile-up overlay, `colliderml.overlay_pileup`, `colliderml.sample_overlay_map` and `colliderml.overlay.iter_overlay_pileup`: sample sub-events from a pool such as `pileup_only_pu0` and overlay them on hard-scatter events at truth level. Particles and tracker hits are concatenated, calorimeter cells are merged, particle ids stay unique within the event so the links above keep working, and the overlay map (pool events used per event) is returned and can be passed back to rebuild the same events. Recommended working point: `mu=200, max_reuse=10` (each pool sub-event used at most 10 times within one call; a map passed as `overlay_map` is checked against `max_reuse`). Sub-events are drawn in proportion to their remaining uses, which reaches about 97% of the bound `pool size x max_reuse / mu` events (measured: 99% for a pool of 10,000 or more). Duplicate hard-scatter `event_id` values, tables without the Release 1 columns and a pool that is too small raise `ValueError`. Docs page `library/overlay`. Limitations:
+  - The reuse cap holds within one call or iterator. Separate calls on the same pool must share one overlay map or use different parts of the pool.
+  - Overlaid events have no `tracks`: track reconstruction is not rerun.
+  - Calorimeter thresholds were applied to each sub-event before the sum, so merged cell energies are approximate near the threshold.
+  - Cells are merged by position (`detector, x, y, z`), because the Release 1 files have no cell identifier.
+  - Truth-level sum without digitisation; tracker hits are concatenated, not merged.
+
+### Changed
+- [library] The minimum Polars version is 1.27.1 (`setup.py` said 0.20.0). The CI test selection fails on older versions: the new `linked` and `overlay` modules need 1.10, and `collect_tables` and the pile-up subsampling need 1.27. A CI job runs the tests on Polars 1.27.1.
 
 ### Fixed
 - [library] Benchmark scores come from the task's own truth. `jets` drew its flavour labels from a random number generator and paired them with predictions by row order; Release 1 has no jet flavour truth, so `evaluate` and `submit` on `jets` now raise `NotImplementedError` until a release has it, and the scorer joins predictions to truth on `(event_id, jet_id)`. `anomaly` took its labels from the submitted `channel` column; it now labels each task-level `event_id` by its source channel (`AnomalyDetectionTask.eval_index()`), and its channels are Release 1 `pu0` channels (SM: `ttbar`, `ggf`, `dihiggs`; BSM: `higgs_portal`, `hidden_valley`, `zprime`) in place of `zmumu_pu0`, `zee_pu0` and `susy_gmsb_pu0`, which do not exist. The scoring tests run in the required CI.

@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="colliderml",
-    version="0.5.2",
+    version="0.6.0",
     description="A modern machine learning library for high-energy physics data analysis",
     long_description=open("README.md", encoding="utf-8").read(),
     long_description_content_type="text/markdown",
@@ -17,7 +17,7 @@ setup(
         "numpy>=1.24.0",
         "pandas>=1.5.0",
         "h5py>=3.10.0",
-        "polars>=0.20.0",
+        "polars>=1.27.1",
         "pyyaml>=6.0.0",
         "pyarrow>=14.0.0",
     ],
